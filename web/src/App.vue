@@ -2,13 +2,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   BookOpen, CodeXml, FilePlus, Headphones, LibraryBig,
-  Columns2, Maximize, Minimize, Music2, Pause, Play, Plus, Rows2, Save, Search, Settings2, Tag, X,
+  Columns2, Maximize, Minimize, Music2, Pause, Play, Plus, Rows2, Save, ScanLine, Search, Settings2, Tag, X,
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
+import OmrPage from './OmrPage.vue'
 import { usePlayback } from './usePlayback'
 import { performanceTimeline } from './performanceTimeline'
 
 const editor = ref(null)
+const omr = ref(null)
 const filePicker = ref(null)
 const dialog = ref(null)
 const tagsDialog = ref(null)
@@ -46,7 +48,9 @@ const matchingRecordings = computed(() => {
 const defaults = { showSource: false, breaks: 'source', zoom: 42, rate: 1, readingMode: 'scroll', pagesPerRow: 1 }
 const preferences = ref(readPreferences())
 const current = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
-const reader = computed(() => route.value !== '/library' && route.value !== '/settings')
+const omrRoute = computed(() => route.value === '/omr' || route.value.startsWith('/omr/'))
+const omrTask = computed(() => route.value.split('/')[2] || null)
+const reader = computed(() => !omrRoute.value && route.value !== '/library' && route.value !== '/settings')
 const currentTags = computed(() => current.value ? tagsFrom(current.value.text, current.value.tags) : [])
 
 let startupTimer
@@ -280,15 +284,38 @@ async function chooseRecording(recording) {
   }
 }
 
-function navigate(path) {
+function navigate(path, leavingChecked = false) {
+  if (!leavingChecked && route.value !== path && omr.value?.canLeave?.() === false) return
   if (route.value !== path) history.pushState(null, '', path)
-  updateRoute()
+  setRoute()
 }
 
 function updateRoute() {
+  if (route.value !== location.pathname && omr.value?.canLeave?.() === false) {
+    history.pushState(null, '', route.value)
+    return
+  }
+  setRoute()
+}
+
+function setRoute() {
   route.value = location.pathname
   if (!reader.value) audio.pause()
   else void nextTick(applyPreferences)
+}
+
+async function openOmrScore(id) {
+  if (omr.value?.canLeave?.() === false) return
+  if (!scores.value.some(score => score.id === id)) {
+    try {
+      scores.value.push(await api('/scores/' + encodeURIComponent(id)))
+    } catch (error) {
+      problem.value = error.message
+      return
+    }
+  }
+  navigate('/', true)
+  await openScore(id)
 }
 
 async function api(endpoint, options) {
@@ -632,6 +659,7 @@ onBeforeUnmount(() => {
       <nav aria-label="Main navigation">
         <a href="/" :aria-current="reader ? 'page' : undefined" @click.prevent="navigate('/')"><BookOpen :size="17" /> Reader</a>
         <a href="/library" :aria-current="route === '/library' ? 'page' : undefined" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Library</a>
+        <a href="/omr" :aria-current="omrRoute ? 'page' : undefined" @click.prevent="navigate('/omr')"><ScanLine :size="17" /> OMR</a>
       </nav>
       <div class="top-actions">
         <template v-if="reader && current">
@@ -654,6 +682,8 @@ onBeforeUnmount(() => {
     </div>
 
     <LibraryPage v-if="route === '/library'" :scores="scores" :tabs="tabs" :loading="loadingLibrary" @open="openScore" @import="filePicker.click()" />
+
+    <OmrPage v-if="omrRoute" ref="omr" :task-id="omrTask" @navigate="navigate" @open-score="openOmrScore" />
 
     <main v-if="route === '/settings'" class="settings-page content-page">
       <div class="page-heading"><div><h1>Settings</h1><p>Preferences for reading and playback.</p></div></div>

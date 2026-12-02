@@ -37,6 +37,24 @@ SCOREVIEWER_LIBRARY_DIR=../transcoda/outputs/kern-with-layout \
 
 The score-first reader, nearby page controls and tag filters draw on [Piascore's reader](https://piascore.com/en/service/piascore/).
 
+## OMR
+
+Open [OMR](http://127.0.0.1:8765/omr) to upload a PDF, PNG, JPEG, or WebP. Each upload has a persistent task URL and page-by-page progress. Compare the original page with the rendered score, switch to **Kern** to edit the source, and choose **Save draft** or **Mark reviewed**. Failed pages can be retried or corrected manually. **Export to Library** saves a single editable Humdrum score with the source page breaks and opens it in Reader. Later exports create separate copies when their content or metadata changes.
+
+The server stores originals, page previews, recognition results, and corrections in `data/omr/`. Files may be up to 50 MiB, with up to 100 pages per PDF. Install Poppler (`pdfinfo` and `pdftoppm`) for PDF uploads.
+
+Set up the [Transcoda V2.1 inference environment](https://github.com/btrkeks/transcoda#quickstart) in an adjacent `transcoda` checkout. ScoreViewer runs recognition locally using that checkout's `.venv` when available. The worker uses CPU by default and can be configured with:
+
+| Environment variable | Purpose |
+| --- | --- |
+| `SCOREVIEWER_TRANSCODA_DIR` | Path to the Transcoda checkout |
+| `SCOREVIEWER_TRANSCODA_PYTHON` | Python interpreter with Transcoda's inference dependencies |
+| `SCOREVIEWER_TRANSCODA_CHECKPOINT` | Optional checkpoint path |
+| `SCOREVIEWER_TRANSCODA_DEVICE` | Inference device, such as `cpu` or `cuda:0` |
+| `SCOREVIEWER_TRANSCODA_THREADS` | CPU threads per model worker, default 4 |
+
+The published Transcoda weights are licensed under [CC BY-NC 4.0](https://huggingface.co/btrkeks/transcoda-v2.1). Dynamics, fingerings, and other performance markings can require manual correction.
+
 ## Upstream Verovio Humdrum Viewer
 
 [VHV](http://verovio.humdrum.org) is an online

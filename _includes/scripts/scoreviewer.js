@@ -82,13 +82,15 @@ function setScoreViewerTags(tags) {
 function connectScoreViewer() {
   if (scoreViewerEmbedded) {
     document.body.classList.add("scoreviewer-embedded");
+    EDITOR.setOption("fontFamily", "Menlo, 'DejaVu Sans Mono', monospace");
+    EDITOR.setFontSize(parseFloat(getComputedStyle(EDITOR.container).fontSize) - 2);
     EDITOR.session.setUseWorker(false);
     connectScoreViewport();
   }
   window.ScoreViewer = {
     getText: () => EDITOR.getValue(),
-    open(text) {
-      const source = normalizeScoreViewerSource(text);
+    open(text, {normalize = true} = {}) {
+      const source = normalize ? normalizeScoreViewerSource(text) : text;
       if (typeof midiPlayer_progress !== "undefined" && midiPlayer_progress) stop();
       FILEINFO = {};
       ShowingIndex = false;
@@ -130,9 +132,12 @@ function connectScoreViewer() {
         return {...scoreViewerPage};
       });
     }),
-    setOptions({showSource, breaks, zoom, readingMode, pagesPerRow, paper, fontSize, editorFontSize} = {}) {
+    setOptions({showSource, sourceOnly, breaks, zoom, readingMode, pagesPerRow, paper, fontSize, editorFontSize} = {}) {
       let changed = false;
       let viewportChanged = false;
+      if (scoreViewerEmbedded && typeof sourceOnly === "boolean") {
+        document.body.classList.toggle("scoreviewer-source-only", sourceOnly);
+      }
       if (typeof showSource === "boolean" && showSource !== InputVisible) {
         if (!showSource) {
           const input = document.querySelector("#input");
@@ -142,6 +147,7 @@ function connectScoreViewer() {
         document.body.classList.toggle("scoreviewer-source-hidden", !showSource);
         changed = true;
       }
+      if (typeof sourceOnly === "boolean") EDITOR.resize();
       if (["source", "auto", "line", "none"].includes(breaks) && scoreViewerOptions.breaks !== breaks) {
         scoreViewerOptions.breaks = breaks;
         changed = true;

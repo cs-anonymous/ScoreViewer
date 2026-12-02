@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Iterable, Literal
@@ -16,6 +17,7 @@ from filelock import FileLock
 from pydantic import BaseModel, StringConstraints, field_validator
 
 from .recordings import catalog_sources, recordings_for
+from .omr import OmrJobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -175,7 +177,27 @@ def find_score(key: str) -> Score:
     return managed_score(key)
 
 
-app = FastAPI(title='ScoreViewer')
+def export_omr_score(key: str, labels: dict, text: str):
+    score = NewScore(**labels, text=text)
+    if (MANAGED / key).is_dir():
+        return managed_score(key).detail()
+    return write_managed_score(key, score)
+
+
+omr = OmrJobs(DATA / 'omr', lambda text: ScoreContent(text=text).text, export_omr_score)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    omr.start()
+    try:
+        yield
+    finally:
+        omr.close()
+
+
+app = FastAPI(title='ScoreViewer', lifespan=lifespan)
+app.include_router(omr.router)
 
 
 @app.get('/api/health')
@@ -265,9 +287,12 @@ def performance_alignment(key: str, recording_id: str):
 
 @app.post('/api/scores', status_code=201)
 def create_score(score: NewScore):
+    return write_managed_score(uuid4().hex, score)
+
+
+def write_managed_score(key: str, score: NewScore):
     source = find_score(score.source_id) if score.source_id else None
     MANAGED.mkdir(parents=True, exist_ok=True)
-    key = uuid4().hex
     directory = Path(tempfile.mkdtemp(dir=MANAGED, prefix='.new-'))
     try:
         labels = score.model_dump(exclude={'text', 'source_id'})
@@ -312,12 +337,18 @@ else:
 
 @app.get('/library', include_in_schema=False)
 @app.get('/settings', include_in_schema=False)
+@app.get('/omr', include_in_schema=False)
 @app.get('/', include_in_schema=False)
 def web_app():
     index = WEB / 'index.html'
     if not index.is_file():
         raise HTTPException(503, 'Build the Vue app before opening the library.')
     return FileResponse(index)
+
+
+@app.get('/omr/{task_id}', include_in_schema=False)
+def omr_workspace(task_id: str):
+    return web_app()
 
 
 if WEB.is_dir():

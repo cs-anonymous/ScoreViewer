@@ -134,6 +134,18 @@ body.scoreviewer-embedded,
 	left: 0 !important;
 }
 
+.scoreviewer-embedded.scoreviewer-source-only #input {
+	display: block;
+	width: 100% !important;
+	margin: 0;
+}
+
+.scoreviewer-embedded.scoreviewer-source-only #splitter,
+.scoreviewer-embedded.scoreviewer-source-only #output-container {
+	visibility: hidden;
+	pointer-events: none;
+}
+
 .scoreviewer-embedded[data-paper="sepia"] #output-container,
 .scoreviewer-embedded[data-paper="warm"] #output-container {
 	background: #faf2de;
