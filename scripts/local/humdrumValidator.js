@@ -7,7 +7,7 @@
 //
 
 
-function validateHumdrum_Process(hum, onError, onWarning) {
+function validateHumdrum_Process(hum, onError, onWarning, checkRhythm = true) {
 	var current_no_of_spines = 0;
 	var first_interpretation_yet = false;
 	var new_path = false;
@@ -156,7 +156,7 @@ function validateHumdrum_Process(hum, onError, onWarning) {
 					}
 				}
 				new_interp.name = fields[j];
-				new_interp.hasRhythm = fields[j] === "**kern" || fields[j] === "**recip";
+				new_interp.hasRhythm = checkRhythm && (fields[j] === "**kern" || fields[j] === "**recip");
 			}
 			position += fields[j].length + 1;
 		}

@@ -7,7 +7,7 @@
 //
 
 function displayNotation(page, force, restoreid) {
-	if (!vrvWorker.initialized || (FreezeRendering && !force)) {
+	if (!vrvWorker?.initialized || (FreezeRendering && !force)) {
 		// console.log("Ignoring displayNotation request: not initialized or frozen");
 		return;
 	};
@@ -38,15 +38,17 @@ function displayNotation(page, force, restoreid) {
 		// This could be a transient state of the text editor before
 		// new contents is added.
 		// console.log("Editor contents is empty");
+		if (scoreViewerEmbedded) clearScoreViewerRender();
 		return;
 	}
 	if (data.match(/^\s*$/)) {
-		console.log("Editor contents is empty (2)");
+		if (scoreViewerEmbedded) clearScoreViewerRender();
 		return;
 	} else if (!data.endsWith("\n")) {
 		data += "\n";
 	}
 	let options = humdrumToSvgOptions();
+	applyScoreViewerLayout(options, data);
 	if (data.match(/^CUT\[/m)) {
 		options.inputFrom = "esac";
 	};
@@ -91,9 +93,11 @@ function displayNotation(page, force, restoreid) {
 	}
 
 	OPTIONS = validateOptions(options);
-console.error("OPTIONS", OPTIONS);
-	vrvWorker.renderData(options, data, page, force)
-	.then(function(svg) {
+	const renderVersion = scoreViewerEmbedded ? ++scoreViewerRenderVersion : 0;
+	const rendering = vrvWorker.renderData(options, data, page, force, scoreViewerEmbedded)
+	.then(function(result) {
+		if (scoreViewerEmbedded && renderVersion !== scoreViewerRenderVersion) return false;
+		const svg = scoreViewerEmbedded ? result.svg : result;
 		let ishumdrum = true;
 		let ismusedata = false;
 		if (data.charAt(0) == "<") {
@@ -106,7 +110,9 @@ console.error("OPTIONS", OPTIONS);
 		}
 
 		let output = document.querySelector("#output");
-		output.innerHTML = svg;
+		if (scoreViewerEmbedded) resetScoreViewport(result);
+		else showScoreViewerSvg(output, svg, page || vrvWorker.page);
+		document.body.classList.remove("invalid");
 		if (ishumdrum) {
 			if (restoreid) {
 				restoreSelectedSvgElement(restoreid);
@@ -114,17 +120,24 @@ console.error("OPTIONS", OPTIONS);
 				restoreSelectedSvgElement(RestoreCursorNote);
 			}
 			displayFileTitle(data);
-			if (!force) document.querySelector('body').classList.remove("invalid");
 		}
 		verovioCallback(svg);
+		if (scoreViewerEmbedded) reportScoreViewerRender(result);
 		return true;
 	})
 	.catch(function(message) {
-		document.querySelector('body').classList.add("invalid");
-		console.log(">>>>>>>>>> ERROR LOG AFTER renderData:", message);
+		if (scoreViewerEmbedded && renderVersion !== scoreViewerRenderVersion) return false;
+		document.body.classList.add("invalid");
+		if (scoreViewerEmbedded) {
+			scoreViewerRenderError = message?.message || String(message || "The current score could not be rendered.");
+			emitScoreViewerMessage("error", {message: scoreViewerRenderError, ...scoreViewerPage});
+		} else {
+			console.error(message);
+		}
 		return false;
 	})
 	.finally(function() {
+		if (scoreViewerEmbedded && renderVersion !== scoreViewerRenderVersion) return;
 		let indexelement = document.querySelector("#index");
 		indexelement.style.visibility = "invisibile";
 		indexelement.style.display = "none";
@@ -183,6 +196,8 @@ console.error("OPTIONS", OPTIONS);
 			});
 		}
 	});
+	if (scoreViewerEmbedded) scoreViewerRender = rendering;
+	return rendering;
 }
 
 
@@ -628,13 +643,13 @@ function displayFileTitle(contents) {
 	composer = composer.replace(/Gaspar van Weerbeke/, "Gaspar", "g");
 	composer = composer.replace(/Josquin des Prez/, "Josquin", "g");
 
-	title = title.replace(/-sharp/g, "&#9839;");
-	title = title.replace(/-flat/g, "&#9837;");
+	title = title.replace(/-sharp/g, "♯");
+	title = title.replace(/-flat/g, "♭");
 
 	let tarea;
 	tarea = document.querySelector("#title");
 	if (tarea) {
-		tarea.innerHTML = title;
+		tarea.textContent = title;
 	}
 
 	tarea = document.querySelector("#composer");
@@ -643,7 +658,7 @@ function displayFileTitle(contents) {
 	if (tarea && !composer.match(/^\s*$/)) {
 		pretitle += composer + ", ";
 	}
-	tarea.innerHTML = pretitle;
+	if (tarea) tarea.textContent = pretitle;
 
 	displayWorkNavigation("#work-navigator");
 
@@ -755,7 +770,7 @@ function displayWork(file) {
 	delete CGI.mm;
 	delete CGI.kInitialized;
 	$('html').css('cursor', 'wait');
-	stop();
+	if (typeof midiPlayer_progress !== "undefined" && midiPlayer_progress) stop();
 	loadKernScoresFile(
 		{
 			file: CGI.file,
@@ -966,6 +981,7 @@ function getCurrentEsacMelody() {
 //
 
 function applyZoom() {
+	if (scoreViewerEmbedded) return displayNotation();
 	// let measure = 0;
 
 	let testing = document.querySelector("#output svg");
@@ -979,8 +995,9 @@ function applyZoom() {
 	// }
 
 	let options = humdrumToSvgOptions();
+	applyScoreViewerLayout(options, getTextFromEditor());
 	OPTIONS = options;
-	stop();
+	if (typeof midiPlayer_progress !== "undefined" && midiPlayer_progress) stop();
 	vrvWorker.HEIGHT = options.pageHeight;
 	vrvWorker.WIDTH = options.pageWidth;
 
@@ -1003,7 +1020,7 @@ function loadPage(page) {
 	$("#jump_text").val(page);
 	vrvWorker.renderPage(page)
 	.then(function(svg) {
-		$("#output").html(svg);
+		showScoreViewerSvg(document.querySelector("#output"), svg, page);
 		verovioCallback(svg);
 		// adjustPageHeight();
 		// resizeImage();
@@ -1967,16 +1984,22 @@ function initializeVerovioToolkit() {
 	//		displayNotation();
 	//});
 	if (EDITOR) {
-		EDITOR.session.on("change", function() {
-			// console.log("EDITOR content changed");
-			monitorNotationUpdating();
-		});
+		EDITOR.session.on("change", scoreViewerEditorChanged);
+		connectScoreViewer();
 	} else {
 		console.log("Warning: Editor not setup yet");
 	}
 
 	// $(window).resize(function() { applyZoom(); });
-	$(window).resize(function() { displayNotation(); });
+	if (scoreViewerEmbedded) {
+		let frame;
+		new ResizeObserver(() => {
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(applyScoreViewportMode);
+		}).observe(scoreScroller());
+	} else {
+		$(window).resize(function() { displayNotation(); });
+	}
 
 	$("#input").mouseup(function () {
 		let $this = $(this);
@@ -1992,7 +2015,7 @@ function initializeVerovioToolkit() {
 		displayNotation();
 	}
 
-	downloadWildWebMidi('scripts/midiplayer/wildwebmidi.js');
+	if (!scoreViewerEmbedded) downloadWildWebMidi('scripts/midiplayer/wildwebmidi.js');
 }
 
 
@@ -2040,6 +2063,9 @@ function initializeWildWebMidi() {
 		onStop: midiStop,
 		width: 250
 	});
+	document.querySelector("#midiPlayer_play").addEventListener("click", () => play());
+	document.querySelector("#midiPlayer_pause").addEventListener("click", () => pause());
+	document.querySelector("#midiPlayer_stop").addEventListener("click", () => stop());
 
 	$("#input").keydown(function() {
 			stop();
@@ -2278,6 +2304,8 @@ function clearContent() {
 //
 
 function playCurrentMidi() {
+	if (scoreViewerEmbedded) return emitScoreViewerMessage("play");
+	if (typeof $.fn.midiPlayer !== "function") return;
 	if (CursorNote && CursorNote.id) {
 		let id = CursorNote.id;
 		vrvWorker.getTimeForElement(id)

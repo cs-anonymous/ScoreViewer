@@ -1,0 +1,14 @@
+{
+  "name": "scoreviewer-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build-vhv.mjs"
+  },
+  "dependencies": {
+    "@fortawesome/fontawesome-free": "6.5.1",
+    "esbuild": "0.28.2",
+    "liquidjs": "10.31.0",
+    "verovio": "6.4.1"
+  }
+}

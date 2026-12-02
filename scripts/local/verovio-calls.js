@@ -11,36 +11,14 @@ function verovioCalls() {
 	// verovioCalls.validate --
 	//
 
-	this.validate = function (data) {
-		if (data.charAt(0) == "<") {
+	this.validate = function (data, checkRhythm = true) {
+		if (data.trimStart().startsWith("<")) {
 			return true;
 		}
-		// Maybe filter out ESaC and MuseData here
-
-		var error = false,
-		// [20190613: Allow multiple tabs between spine fields]
-		// [20200914: Allow Windows newlines]
-		hum = data.split(/\r\n|\n|\r/).map(function (l) { return l.split(/\t+/) });
-
-		let foundExinterp = false;
-		const r
-		for (let i=0; i<hum.length; i++) {
-			for (let j=0; j<hum[i].length; j++) {
-			}
-		}
-
-		
-		validateHumdrum_Process(hum, function () {
-			//break on error
-			error = true;
-			return false;
-		}, function () {
-			//continue on warning
-			return true;
-		});
-		if (error) {
-			throw("Invalid humdrum data detected."); //  + data);
-		}
+		const fields = data.split(/\r\n|\n|\r/).map(record => record.split(checkRhythm ? /\t+/ : "\t"));
+		validateHumdrum_Process(fields, function (message, row) {
+			throw new Error("Line " + (row + 1) + " · " + message);
+		}, () => true, checkRhythm);
 	};
 
 
@@ -95,15 +73,15 @@ function verovioCalls() {
 	// verovioCalls.renderData --
 	//
 
-	this.renderData = function (opts, data, page, force) {
+	this.renderData = function (opts, data, page, force, scoreViewer = false) {
 		if ((opts.inputFrom !== "musedata") && (opts.inputFrom !== "esac")) {
 			// do not validate Musedata as Humdrum
 			// (maybe add other input formats here, or
 			// only allow validation of Humdrum data).
 			// XML formats are filtered out in this.validate()
 			// already.
-			if (!force) {
-				this.validate(data);
+			if (scoreViewer || !force) {
+				this.validate(data, !scoreViewer);
 			}
 		}
 		page = page || this.page;
@@ -111,12 +89,13 @@ function verovioCalls() {
 			page = 1;
 		}
 		this.vrvToolkit.resetOptions();
-		cleanopts = cleanOptions(data, opts);
+		const cleanopts = cleanOptions(data, opts);
 		this.vrvToolkit.setOptions(cleanopts);
-		this.vrvToolkit.loadData(data);
+		const loaded = this.vrvToolkit.loadData(data);
 		this.pageCount = this.vrvToolkit.getPageCount();
-		if (this.pageCount === 0) {
-			throw ("PAGE COUNT IS ZERO:", this.vrvToolkit.getLog());
+		if (!loaded || this.pageCount === 0) {
+			const details = this.vrvToolkit.getLog()?.trim();
+			throw new Error(details || "Verovio could not render this score. Check its notes and spine structure.");
 		} else {
 			let svg;
 			if (page) {
@@ -138,7 +117,7 @@ function verovioCalls() {
 				// not MusicXML data either).
 				this.humdrumOutput = this.vrvToolkit.getHumdrum();
 			}
-			return svg;
+			return scoreViewer ? {svg, page: this.page, pages: this.pageCount} : svg;
 		};
 	};
 
@@ -196,6 +175,50 @@ function verovioCalls() {
 	this.renderPage = function (page) {
 		var svg = this.vrvToolkit.renderToSVG(page, {});
 		return svg;
+	};
+
+	this.renderScoreViewerPage = function (page) {
+		const number = Math.min(this.pageCount, Math.max(1, page));
+		return {svg: this.renderPage(number), page: number, pages: this.pageCount};
+	};
+
+	this.scoreViewerTimemap = function () {
+		const toolkit = this.vrvToolkit;
+		const pageByMeasure = new Map();
+		const notatedIds = new Map();
+		const notatedId = id => {
+			if (!notatedIds.has(id)) notatedIds.set(id, toolkit.getNotatedIdForElement(id) || id);
+			return notatedIds.get(id);
+		};
+		let page = 1;
+		return toolkit.renderToTimemap({includeMeasures: true, includeRests: true}).map(entry => {
+			const event = {...entry};
+			if (entry.measureOn) {
+				const measureId = notatedId(entry.measureOn);
+				if (!pageByMeasure.has(measureId)) {
+					pageByMeasure.set(measureId, toolkit.getPageWithElement(measureId));
+				}
+				page = pageByMeasure.get(measureId) || page;
+				event.measureOn = measureId;
+			}
+			event.page = page;
+			for (const name of ["on", "off", "restsOn", "restsOff"]) {
+				if (event[name]) event[name] = event[name].map(notatedId);
+			}
+			return event;
+		});
+	};
+
+	this.getPerformanceScoreNotes = function () {
+		const toolkit = this.vrvToolkit;
+		const notes = [];
+		for (const event of toolkit.renderToTimemap()) {
+			for (const id of event.on ?? []) {
+				const {pitch} = toolkit.getMIDIValuesForElement(id);
+				if (Number.isFinite(pitch)) notes.push([event.qstamp, pitch, event.tstamp, toolkit.getNotatedIdForElement(id) || id]);
+			}
+		}
+		return notes;
 	};
 
 

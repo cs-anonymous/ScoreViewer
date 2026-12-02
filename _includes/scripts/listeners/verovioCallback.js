@@ -35,7 +35,7 @@ function verovioCallback(data) {
 		INITIALMEI = false;
 	}
 
-	displayPrePostHtml();
+	{% unless site.scoreviewer %}displayPrePostHtml();{% endunless %}
 }
 
 

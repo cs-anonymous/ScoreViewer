@@ -1,4 +1,4 @@
-{% comment.js %}
+{% comment %}
 //
 // Programmer:    Craig Stuart Sapp <craig@ccrma.stanford.edu>
 // Creation Date: Wed May  3 12:11:00 PDT 2023
@@ -13,7 +13,7 @@
 //                of the webpage.  Each javascript function is stored
 //                in a separate file based on the name of the function.
 //
-{% endcomment.js %}
+{% endcomment %}
 
 // InterfaceSingleNumber: digit typed on the keyboard before
 // certain commands, suh as slurs, which indicates the number

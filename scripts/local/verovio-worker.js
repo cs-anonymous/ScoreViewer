@@ -22,7 +22,11 @@ self.methods = null;
 // WASM installation variable:
 //
 
-{% if site.local == "true" %}
+{% if site.scoreviewer %}
+	importScripts('/scripts/local/scoreviewer-verovio.js');
+	importScripts('/scripts/local/humdrumValidator.js');
+	importScripts('/scripts/local/verovio-calls.js');
+{% elsif site.local == "true" %}
 	importScripts('/scripts/local/verovio-toolkit-wasm.js');
 	importScripts("/scripts/local/humdrumValidator.js");
 	importScripts("/scripts/local/verovio-calls.js");
@@ -33,13 +37,18 @@ self.methods = null;
 {% endif %}
 
 
-// New method for loading verovio:
-verovio.module.onRuntimeInitialized = () => {
+function initializeToolkit(toolkit) {
 	methods = new verovioCalls();
-	methods.vrvToolkit = new verovio.toolkit();
+	methods.vrvToolkit = toolkit;
 	console.log(`Verovio (WASM) ${methods.vrvToolkit.getVersion()} loaded`);
 	postMessage({method: "ready"});
-};
+}
+
+{% if site.scoreviewer %}
+	self.scoreViewerToolkit.then(initializeToolkit);
+{% else %}
+	verovio.module.onRuntimeInitialized = () => initializeToolkit(new verovio.toolkit());
+{% endif %}
 
 // Old method for loading verovio:
 // self.Module = {

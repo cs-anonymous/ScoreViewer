@@ -329,6 +329,7 @@ function processInterfaceKeyCommand(event) {
 		case KEYS.NineKey:  InterfaceSingleNumber = 9; break;
 
 		case KEYS.SpaceKey:          // start/pause MIDI playback
+			if (scoreViewerEmbedded || typeof $.fn.midiPlayer !== "function") break;
 			if (!PLAY) {
 				if (PAUSE) {
 					play();
