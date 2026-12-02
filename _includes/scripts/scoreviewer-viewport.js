@@ -9,6 +9,13 @@ const scoreViewport = {
   positionFrame: 0,
   suppressScroll: 0,
   lastFollow: "",
+  followSystem: null,
+  latestPlayback: null,
+  playbackFollowing: false,
+  manualBrowsing: false,
+  gestureMoving: false,
+  resumeTimer: 0,
+  geometryFrame: 0,
   pendingFollow: null,
   zoomTimer: 0,
 };
@@ -18,8 +25,7 @@ function scoreScroller() {
 }
 
 function scorePageSpread() {
-  const scroller = scoreScroller();
-  return scroller.clientWidth >= 860 && scroller.clientWidth > scroller.clientHeight ? 2 : 1;
+  return scoreViewerOptions.pagesPerRow;
 }
 
 function scorePageRow(page) {
@@ -34,7 +40,7 @@ function updateScoreViewportSizes() {
   const scroller = scoreScroller();
   const {start, columns} = scorePageRow(scoreViewport.preferredPage);
   const paneWidth = scroller.clientWidth;
-  const gap = columns === 1 ? 0 : Math.round(paneWidth * .008);
+  const gap = columns === 1 ? 0 : Math.max(4, Math.min(14, Math.round(paneWidth * .008)));
   const width = Math.max(1, (paneWidth - gap * (columns - 1)) / columns);
   const zoom = scoreViewerOptions.zoom / 42;
   output.style.setProperty("--score-page-gap", gap + "px");
@@ -80,9 +86,21 @@ function mountScoreViewportPage(item, svg, number) {
     if (ratio > 0 && Math.abs(item.ratio - ratio) > .001) {
       item.ratio = ratio;
       updateScoreViewportSizes();
+      requestScoreViewportRecenter();
     }
   }
   item.geometry = null;
+}
+
+function requestScoreViewportRecenter() {
+  if (!scoreViewport.followSystem || scoreViewport.geometryFrame) return;
+  scoreViewport.geometryFrame = requestAnimationFrame(() => {
+    scoreViewport.geometryFrame = 0;
+    const system = scoreViewport.followSystem;
+    if (system?.isConnected && scoreViewport.playbackFollowing && !scoreViewport.manualBrowsing) {
+      centerScoreViewportSystem(system);
+    }
+  });
 }
 
 function preloadScoreViewport(page) {
@@ -109,6 +127,7 @@ function resetScoreViewport(result) {
   scoreViewport.timed = [];
   scoreViewport.timelines = new Map();
   scoreViewport.lastFollow = "";
+  scoreViewport.followSystem = null;
   scoreViewport.suppressScroll = performance.now() + 180;
   output.replaceChildren();
   output.dataset.readingMode = scoreViewerOptions.readingMode;
@@ -160,8 +179,8 @@ function setScoreViewportTimemap(timemap) {
 }
 
 // The vertical coordinate of a system represents a range of musical times.
-// Spread the onsets over that system for manual scrolling, and use their real
-// notehead positions separately when playback follows the score.
+// Spread the onsets over the system for manual scrolling. Playback follows
+// the system itself, so different notes within it keep the same view.
 function scoreViewportGeometry(item, page) {
   if (item.geometry) return item.geometry;
   const svg = item.node.firstElementChild;
@@ -219,7 +238,44 @@ function updateScoreViewportPage(page, milliseconds, notifyPosition) {
   else if (changed) emitScoreViewerMessage("viewport", scoreViewerPage);
 }
 
+function setScoreViewportPlaybackFollowing(following) {
+  if (following || !scoreViewport.playbackFollowing) return;
+  scoreViewport.playbackFollowing = false;
+  scoreViewport.latestPlayback = null;
+  if (scoreViewport.pendingFollow?.[1].playing) scoreViewport.pendingFollow = null;
+  scoreViewport.manualBrowsing = false;
+  scoreViewport.gestureMoving = false;
+  scoreViewport.lastFollow = "";
+  scoreViewport.followSystem = null;
+  clearTimeout(scoreViewport.resumeTimer);
+  window.ScoreViewer?.setPlayingNotes([]);
+}
+
+function deferScoreViewportFollow() {
+  scoreViewport.suppressScroll = 0;
+  if (!scoreViewport.playbackFollowing) return;
+  scoreViewport.manualBrowsing = true;
+  clearTimeout(scoreViewport.resumeTimer);
+  if (scoreViewport.gestureMoving) return;
+  scoreViewport.resumeTimer = setTimeout(() => {
+    scoreViewport.manualBrowsing = false;
+    const latest = scoreViewport.latestPlayback;
+    if (scoreViewport.playbackFollowing && latest) followScoreViewport(latest[0], {...latest[1], force: true});
+  }, 160);
+}
+
+function centerScoreViewportSystem(system) {
+  scoreViewport.suppressScroll = performance.now() + 160;
+  document.querySelector("#output").classList.add("scoreviewer-center-space");
+  const bounds = system.getBoundingClientRect();
+  const scroller = scoreScroller();
+  const frame = scroller.getBoundingClientRect();
+  scroller.scrollTop += (bounds.top + bounds.bottom) / 2 - (frame.top + frame.bottom) / 2;
+}
+
 function handleScoreViewportScroll() {
+  if (performance.now() < scoreViewport.suppressScroll || !scoreViewport.items.length) return;
+  deferScoreViewportFollow();
   if (scoreViewport.positionFrame || scoreViewerOptions.readingMode !== "scroll") return;
   scoreViewport.positionFrame = requestAnimationFrame(() => {
     scoreViewport.positionFrame = 0;
@@ -243,8 +299,8 @@ function handleScoreViewportScroll() {
     const atEnd = scroller.scrollHeight > scroller.clientHeight &&
       scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 2;
     const time = scroller.scrollTop <= 1 ? 0 : atEnd ? scoreViewport.timed.at(-1)?.tstamp : scoreViewportTimeAt(page, fraction);
-    scoreViewport.lastFollow = "";
-    updateScoreViewportPage(page, time ?? scoreViewport.milliseconds, true);
+    if (!scoreViewport.playbackFollowing) scoreViewport.lastFollow = "";
+    updateScoreViewportPage(page, time ?? scoreViewport.milliseconds, !scoreViewport.playbackFollowing);
     preloadScoreViewport(page);
   });
 }
@@ -253,11 +309,14 @@ async function showScoreViewportPage(page, notifyPosition = true) {
   if (!scoreViewport.items.length) return {...scoreViewerPage};
   const number = Math.max(1, Math.min(Math.trunc(page) || 1, scoreViewport.items.length));
   const item = scoreViewport.items[number - 1];
+  if (notifyPosition && scoreViewport.playbackFollowing) deferScoreViewportFollow();
   scoreViewport.suppressScroll = performance.now() + 220;
   scoreViewport.lastFollow = "";
+  scoreViewport.followSystem = null;
   document.querySelector("#output").classList.remove("scoreviewer-center-space");
   window.ScoreViewer?.setPlayingNotes([]);
-  updateScoreViewportPage(number, scoreViewport.timelines.get(number)?.[0]?.milliseconds ?? 0, notifyPosition);
+  updateScoreViewportPage(number, scoreViewport.timelines.get(number)?.[0]?.milliseconds ?? 0,
+    notifyPosition && !scoreViewport.playbackFollowing);
   updateScoreViewportSizes();
   if (scoreViewerOptions.readingMode === "scroll") scoreScroller().scrollTop = number === 1 ? 0 : item.node.offsetTop;
   else scoreScroller().scrollTop = 0;
@@ -265,10 +324,15 @@ async function showScoreViewportPage(page, notifyPosition = true) {
   return {...scoreViewerPage};
 }
 
-function followScoreViewport(milliseconds, {force = false, ids, anchor: requestedAnchor} = {}) {
+function followScoreViewport(milliseconds, {force = false, playing = false, ids, anchor: requestedAnchor} = {}) {
   if (!Number.isFinite(milliseconds)) return;
+  const options = {force, playing, ids, anchor: requestedAnchor};
+  if (playing) {
+    scoreViewport.playbackFollowing = true;
+    scoreViewport.latestPlayback = [milliseconds, options];
+  }
   if (!scoreViewport.timed.length) {
-    scoreViewport.pendingFollow = [milliseconds, {force, ids, anchor: requestedAnchor}];
+    scoreViewport.pendingFollow = [milliseconds, options];
     return;
   }
   let low = 0;
@@ -281,26 +345,27 @@ function followScoreViewport(milliseconds, {force = false, ids, anchor: requeste
   const entry = scoreViewport.timed[low];
   const page = entry.page;
   const anchor = requestedAnchor ?? entry.anchor ?? scoreViewport.timelines.get(page)?.[0]?.ids[0];
-  const key = page + ":" + low + ":" + anchor + (ids ? ":" + ids.join(",") : "");
+  const key = page + ":" + low + ":" + anchor + ":" + playing + (ids ? ":" + ids.join(",") : "");
   scoreViewport.milliseconds = milliseconds;
   if (!force && scoreViewport.lastFollow === key) return;
   scoreViewport.lastFollow = key;
-  const previousPage = scoreViewport.preferredPage;
-  updateScoreViewportPage(page, milliseconds, false);
-  if (scoreViewerOptions.readingMode === "page" && scorePageRow(previousPage).start !== scorePageRow(page).start) {
-    updateScoreViewportSizes();
+  const canFollow = !playing || !scoreViewport.manualBrowsing;
+  if (canFollow) {
+    const previousPage = scoreViewport.preferredPage;
+    updateScoreViewportPage(page, milliseconds, false);
+    if (scoreViewerOptions.readingMode === "page" && scorePageRow(previousPage).start !== scorePageRow(page).start) {
+      updateScoreViewportSizes();
+    }
+    preloadScoreViewport(page);
   }
-  preloadScoreViewport(page);
   void requestScoreViewportPage(page).then(item => {
     if (!item || scoreViewport.lastFollow !== key) return;
-    const scroller = scoreScroller();
     const element = anchor && item.node.firstElementChild?.getElementById(anchor);
-    if (element) {
-      scoreViewport.suppressScroll = performance.now() + 160;
-      document.querySelector("#output").classList.add("scoreviewer-center-space");
-      const bounds = element.getBoundingClientRect();
-      const frame = scroller.getBoundingClientRect();
-      scroller.scrollTop += (bounds.top + bounds.bottom) / 2 - (frame.top + frame.bottom) / 2;
+    const system = element?.closest("g.system") ?? element;
+    if (system && canFollow && (!playing || !scoreViewport.manualBrowsing) &&
+      (force || scoreViewport.followSystem !== system)) {
+      scoreViewport.followSystem = system;
+      centerScoreViewportSystem(system);
     }
     window.ScoreViewer?.setPlayingNotes(ids ?? entry.active);
   });
@@ -312,7 +377,10 @@ function applyScoreViewportMode() {
   scoreViewport.spread = scorePageSpread();
   updateScoreViewportSizes();
   const page = scoreViewport.preferredPage;
-  if (scoreViewport.timed.length && scoreViewport.milliseconds > 0) {
+  const latest = scoreViewport.latestPlayback;
+  if (latest) {
+    followScoreViewport(latest[0], {...latest[1], force: true});
+  } else if (scoreViewport.timed.length && scoreViewport.milliseconds > 0) {
     followScoreViewport(scoreViewport.milliseconds, {force: true});
   } else if (scoreViewport.items.length) {
     void showScoreViewportPage(page, false);
@@ -345,12 +413,16 @@ function connectScoreViewport() {
       changeZoom(Math.exp(-event.deltaY * .006));
       return;
     }
+    const scrollableX = scroller.scrollWidth > scroller.clientWidth + 2;
+    const scrollableY = scroller.scrollHeight > scroller.clientHeight + 2;
+    if ((scrollableX && event.deltaX !== 0) || (scrollableY && event.deltaY !== 0)) {
+      deferScoreViewportFollow();
+    }
     if (scoreViewerOptions.readingMode === "scroll") {
-      scoreViewport.suppressScroll = 0;
       return;
     }
     const now = performance.now();
-    if (scroller.scrollWidth <= scroller.clientWidth + 2 &&
+    if (!scrollableX &&
       Math.abs(event.deltaX) > 20 && Math.abs(event.deltaX) > Math.abs(event.deltaY) && now - lastPageTurn > 400) {
       event.preventDefault();
       lastPageTurn = now;
@@ -373,7 +445,11 @@ function connectScoreViewport() {
   }, {passive: true});
   scroller.addEventListener("touchmove", event => {
     if (event.touches.length !== 2) {
-      if (scoreViewerOptions.readingMode === "scroll") scoreViewport.suppressScroll = 0;
+      if (start && event.touches.length === 1 &&
+        Math.hypot(event.touches[0].clientX - start.x, event.touches[0].clientY - start.y) >= 5) {
+        scoreViewport.gestureMoving = true;
+        deferScoreViewportFollow();
+      }
       return;
     }
     event.preventDefault();
@@ -385,12 +461,26 @@ function connectScoreViewport() {
   }, {passive: false});
   scroller.addEventListener("touchend", event => {
     pinchDistance = 0;
-    if (!start || scoreViewerOptions.readingMode !== "page" || !event.changedTouches.length ||
-      scroller.scrollWidth > scroller.clientWidth + 2) return;
-    const dx = event.changedTouches[0].clientX - start.x;
-    const dy = event.changedTouches[0].clientY - start.y;
+    if (event.touches.length) return;
+    const initial = start;
     start = null;
+    if (scoreViewport.gestureMoving) {
+      scoreViewport.gestureMoving = false;
+      deferScoreViewportFollow();
+    }
+    if (!initial || scoreViewerOptions.readingMode !== "page" || !event.changedTouches.length ||
+      scroller.scrollWidth > scroller.clientWidth + 2) return;
+    const dx = event.changedTouches[0].clientX - initial.x;
+    const dy = event.changedTouches[0].clientY - initial.y;
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4) turn(dx > 0 ? 1 : -1);
+  }, {passive: true});
+  scroller.addEventListener("touchcancel", () => {
+    start = null;
+    pinchDistance = 0;
+    if (scoreViewport.gestureMoving) {
+      scoreViewport.gestureMoving = false;
+      deferScoreViewportFollow();
+    }
   }, {passive: true});
   scroller.addEventListener("pointerdown", event => {
     const node = event.target.closest(".scoreviewer-page");

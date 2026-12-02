@@ -1,6 +1,6 @@
 const scoreViewerEmbedded = new URLSearchParams(window.location.search).get("scoreviewer") === "1";
 let updatingScoreViewerSource = false;
-const scoreViewerOptions = {breaks: "source", zoom: 42, readingMode: "scroll"};
+const scoreViewerOptions = {breaks: "source", zoom: 42, readingMode: "scroll", pagesPerRow: 1};
 let scoreViewerPage = {page: 0, pages: 0};
 let scoreViewerRender = Promise.resolve(false);
 let scoreViewerRenderVersion = 0;
@@ -41,6 +41,7 @@ function reportScoreViewerRender(result) {
 function clearScoreViewerRender() {
   scoreViewerRenderVersion++;
   scoreViewerRender = Promise.resolve(false);
+  setScoreViewportPlaybackFollowing(false);
   document.querySelector("#output").replaceChildren();
   scoreViewport.items = [];
   scoreViewport.timed = [];
@@ -101,6 +102,7 @@ function connectScoreViewer() {
         updatingScoreViewerSource = false;
       }
       updateEditorMode();
+      setScoreViewportPlaybackFollowing(false);
       scoreViewport.pendingFollow = null;
       scoreViewport.milliseconds = 0;
       vrvWorker.page = 1;
@@ -115,6 +117,7 @@ function connectScoreViewer() {
     getElementsAtTime: milliseconds => withRenderedScore(() => vrvWorker.getElementsAtTime(milliseconds)),
     getPage: () => ({...scoreViewerPage}),
     followTime: followScoreViewport,
+    setPlaybackFollowing: setScoreViewportPlaybackFollowing,
     goToPage: (page, {notifyPosition = true} = {}) => withRenderedScore(() => {
       if (scoreViewerEmbedded) return showScoreViewportPage(page, notifyPosition);
       const version = scoreViewerRenderVersion;
@@ -127,7 +130,7 @@ function connectScoreViewer() {
         return {...scoreViewerPage};
       });
     }),
-    setOptions({showSource, breaks, zoom, readingMode, paper, fontSize, editorFontSize} = {}) {
+    setOptions({showSource, breaks, zoom, readingMode, pagesPerRow, paper, fontSize, editorFontSize} = {}) {
       let changed = false;
       let viewportChanged = false;
       if (typeof showSource === "boolean" && showSource !== InputVisible) {
@@ -152,6 +155,11 @@ function connectScoreViewer() {
       }
       if (["scroll", "page"].includes(readingMode) && scoreViewerOptions.readingMode !== readingMode) {
         scoreViewerOptions.readingMode = readingMode;
+        viewportChanged = true;
+      }
+      if (Number.isInteger(pagesPerRow) && pagesPerRow >= 1 && pagesPerRow <= 4 &&
+        scoreViewerOptions.pagesPerRow !== pagesPerRow) {
+        scoreViewerOptions.pagesPerRow = pagesPerRow;
         viewportChanged = true;
       }
       if (["light", "warm", "dark", "white", "sepia"].includes(paper)) document.body.dataset.paper = paper;

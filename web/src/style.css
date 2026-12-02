@@ -59,20 +59,24 @@ button:not(:disabled):hover, .app-header nav a:hover, .icon-button:hover { filte
 .top-actions { display: flex; align-items: center; gap: .15rem; }
 .reader { display: flex; flex: 1; flex-direction: column; min-height: 0; width: 100%; }
 .tab-strip {
-  display: flex; flex-shrink: 0; gap: .25rem; padding: .38rem clamp(.6rem, 2vw, 1.7rem);
-  background: #f6f8fc; border-bottom: 1px solid var(--line); overflow-x: auto;
+  display: flex; align-items: start; flex-shrink: 0; gap: .25rem;
+  padding: 0 clamp(.45rem, 2vw, 1.7rem) .12rem; overflow-x: auto; scrollbar-width: none;
 }
 .score-tab {
-  display: flex; align-items: center; flex: 0 0 auto; max-width: min(18rem, 74vw); min-height: 35px; padding: 0 .22rem 0 .57rem;
-  background: transparent; border: 1px solid transparent; border-radius: 9px; color: var(--muted);
+  display: flex; align-items: center; flex: 0 0 auto; max-width: min(18rem, 74vw); min-height: 25px;
+  padding: 0 .15rem 0 .52rem; border-radius: 0 0 7px 7px;
+  background: rgb(232 233 236 / .52); color: #59606b; transition: background-color .15s ease;
 }
-.score-tab.active { background: white; color: var(--brand); border-color: #d4e3fc; box-shadow: 0 1px 3px #1e4f9520; }
-.tab-label { display: flex; align-items: center; gap: .46rem; min-width: 0; padding: .1rem .23rem .1rem 0; text-align: left; border: 0; background: transparent; font-size: .82rem; font-weight: 650; }
+.score-tab.active { background: rgb(213 215 219 / .55); color: #323842; }
+.score-tab:hover, .score-tab:has(:focus-visible) { background: #e8e9ec; }
+.score-tab.active:hover, .score-tab.active:has(:focus-visible) { background: #d5d7db; }
+.tab-label { display: flex; align-items: center; gap: .4rem; min-width: 0; padding: .1rem .2rem .1rem 0; text-align: left; border: 0; background: transparent; font-size: .78rem; font-weight: 550; }
+.score-tab.active .tab-label { font-weight: 690; }
 .tab-label svg, .unsaved-dot { flex-shrink: 0; }
 .tab-label > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tab-close { min-height: 25px; min-width: 26px; padding: .25rem; }
+.tab-close { min-height: 23px; min-width: 23px; padding: .2rem; color: inherit; }
 .unsaved-dot, .opened-marker { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.add-tab { flex-shrink: 0; }
+.add-tab { flex-shrink: 0; min-height: 25px; min-width: 25px; padding: .2rem; }
 .score-stage { flex: 1; min-height: 0; position: relative; background: white; overflow: hidden; }
 .score-stage iframe { width: 100%; height: 100%; display: block; border: 0; }
 .empty-stage iframe { visibility: hidden; }

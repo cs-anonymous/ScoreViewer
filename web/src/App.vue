@@ -43,7 +43,7 @@ const matchingRecordings = computed(() => {
   const query = recordingQuery.value.trim().toLocaleLowerCase()
   return recordings.value.filter(item => `${item.label} ${item.performer || ''} ${item.dataset || ''}`.toLocaleLowerCase().includes(query))
 })
-const defaults = { showSource: false, breaks: 'source', zoom: 42, rate: 1, readingMode: 'scroll' }
+const defaults = { showSource: false, breaks: 'source', zoom: 42, rate: 1, readingMode: 'scroll', pagesPerRow: 1 }
 const preferences = ref(readPreferences())
 const current = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
 const reader = computed(() => route.value !== '/library' && route.value !== '/settings')
@@ -97,7 +97,7 @@ function applyPreferences() {
   if (ready.value && reader.value) bridge()?.setOptions?.({
     showSource: preferences.value.showSource && !focus.value,
     breaks: preferences.value.breaks, zoom: preferences.value.zoom,
-    readingMode: preferences.value.readingMode, paper: 'light',
+    readingMode: preferences.value.readingMode, pagesPerRow: preferences.value.pagesPerRow, paper: 'light',
   })
 }
 
@@ -144,11 +144,13 @@ function followPosition(force = false) {
   const playbackTime = position.value * 1000
   if (!force && Math.abs(playbackTime - lastFollowTime) < 32) return
   lastFollowTime = playbackTime
-  bridge()?.followTime?.(milliseconds, { force, ids: match?.ids, anchor: match?.anchor })
+  bridge()?.followTime?.(milliseconds, { force, playing: audio.state.playing, ids: match?.ids, anchor: match?.anchor })
 }
 
 function onPlaybackTime(seconds, playing) {
   if (!playing) {
+    bridge()?.setPlaybackFollowing?.(false)
+    lastFollowTime = -Infinity
     bridge()?.setPlayingNotes?.([])
     return
   }
@@ -160,7 +162,8 @@ function onPlaybackTime(seconds, playing) {
 const audio = usePlayback({ getMidi, getStartTime: () => position.value, onTime: onPlaybackTime })
 watch(() => preferences.value.rate, rate => audio.setRate(Number(rate)))
 watch(() => [
-  preferences.value.showSource, preferences.value.breaks, preferences.value.zoom, preferences.value.readingMode,
+  preferences.value.showSource, preferences.value.breaks, preferences.value.zoom,
+  preferences.value.readingMode, preferences.value.pagesPerRow,
 ], applyPreferences)
 watch(preferences, value => localStorage.setItem('scoreviewer-preferences', JSON.stringify(value)), { deep: true })
 watch(focus, applyPreferences)
@@ -543,6 +546,7 @@ function receive(event) {
       page.value = event.data.page
       pages.value = event.data.pages
       spread.value = event.data.spread || 1
+      if (audio.state.playing || audio.state.loading) break
       if (Number.isFinite(event.data.milliseconds)) {
         if (performance.value && !performance.value.timeline) break
         const seconds = performance.value?.timeline?.atScoreTime(event.data.milliseconds, position.value) ?? event.data.milliseconds / 1000
@@ -658,6 +662,7 @@ onBeforeUnmount(() => {
         <label class="setting-row"><span>Show Humdrum source <small>Open the editor beside the score.</small></span><input v-model="preferences.showSource" class="switch" type="checkbox" /></label>
         <label class="setting-row"><span>Page layout <small>Use encoded page breaks when the score provides them.</small></span><select v-model="preferences.breaks"><option value="source">Original when available</option><option value="auto">Automatic</option><option value="line">System breaks</option><option value="none">Continuous</option></select></label>
         <label class="setting-row"><span>Reading direction</span><select v-model="preferences.readingMode"><option value="scroll">Vertical scroll</option><option value="page">Horizontal paging</option></select></label>
+        <label class="setting-row"><span id="pages-per-row-label">Pages per row</span><select v-model.number="preferences.pagesPerRow" aria-labelledby="pages-per-row-label"><option v-for="count in 4" :key="count" :value="count">{{ count }}</option></select></label>
       </section>
       <section class="setting-group">
         <h2>Playback</h2>

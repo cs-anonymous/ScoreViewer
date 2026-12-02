@@ -100,6 +100,12 @@ body.scoreviewer-embedded,
 	min-width: 100%;
 }
 
+.scoreviewer-embedded #output[data-reading-mode="scroll"] .scoreviewer-row + .scoreviewer-row {
+	margin-top: 14px;
+	padding-top: 14px;
+	border-top: 1px solid #dae1ec;
+}
+
 .scoreviewer-embedded #output.scoreviewer-center-space {
 	padding: 50vh 0;
 }
