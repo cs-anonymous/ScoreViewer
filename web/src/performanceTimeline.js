@@ -47,10 +47,10 @@ export function performanceTimeline(alignment, timemap, renderedNotes) {
     .sort((a, b) => a[0] - b[0])
   if (!anchors.length) throw new Error('This recording has no usable alignment points.')
 
-  const notes = (alignment.notes ?? []).flatMap(([start, index, end]) => {
+  const notes = (alignment.notes ?? []).flatMap(([start, index, end, velocity]) => {
     const note = matches[index]
     return note && Number.isFinite(start) && Number.isFinite(end)
-      ? [{ start, end, milliseconds: note[2], id: note[3] }]
+      ? [{ start, end, milliseconds: note[2], id: note[3], pitch: note[1], velocity }]
       : []
   }).sort((a, b) => a.start - b.start)
   const noteTimes = notes.map(note => [note.start])
@@ -62,6 +62,7 @@ export function performanceTimeline(alignment, timemap, renderedNotes) {
   const inverse = [...anchors].sort((a, b) => a[1] - b[1] || a[0] - b[0]).map(([seconds, ms]) => [ms, seconds])
   const repeats = anchors.some((pair, i) => i && pair[1] < anchors[i - 1][1])
   return {
+    notes,
     coverage: alignment.notes?.length ? notes.length / alignment.notes.length : 0,
     duration: Math.max(anchors.at(-1)[0], furthestEnd),
     atPerformanceTime(seconds) {

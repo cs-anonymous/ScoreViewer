@@ -1,11 +1,12 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
-  BookOpen, CodeXml, FilePlus, Headphones, LibraryBig,
-  AudioLines, Columns2, Maximize, Minimize, Music2, Pause, Play, Plus, Rows2, Save, ScanLine, Search, Settings2, Tag, X,
+  BookOpen, CodeXml, FilePlus, LibraryBig,
+  AudioLines, Columns2, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, Settings2, Tag, X,
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
+import PlaybackControls from './PlaybackControls.vue'
 import { usePlayback } from './usePlayback'
 import { loadRecording, recordingUrl } from './recordingPlayback'
 
@@ -70,7 +71,6 @@ const zoomIndicator = ref(null)
 const duration = computed(() => performance.value
   ? performance.value.duration || audio.state.duration
   : scoreDuration.value || audio.state.duration)
-const progress = computed(() => duration.value ? Math.min(100, 100 * position.value / duration.value) : 0)
 let zoomTimer
 let timeMapVersion = 0
 let lastFollowTime = -Infinity
@@ -484,11 +484,6 @@ function showZoom(value) {
   zoomTimer = setTimeout(() => { zoomIndicator.value = null }, 760)
 }
 
-function clock(seconds) {
-  const value = Math.floor(seconds || 0)
-  return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0')
-}
-
 function chooseSoundFont(event) {
   const file = event.target.files[0]
   if (!file) return
@@ -651,7 +646,8 @@ onBeforeUnmount(() => {
           </button>
           <button type="button" class="icon-button" :title="current.writable ? 'Save' : 'Save to library'" :aria-label="current.writable ? 'Save' : 'Save to library'" :disabled="busy || (current.writable && !current.dirty)" @click="save()"><Save :size="19" /></button>
         </template>
-        <a class="settings-link icon-button" href="/settings" aria-label="Settings" title="Settings" :aria-current="route === '/settings' ? 'page' : undefined" @click.prevent="navigate('/settings')"><Settings2 :size="20" /></a>
+        <div v-if="melodyRoute" id="melody-actions"></div>
+        <a v-else class="settings-link icon-button" href="/settings" aria-label="Settings" title="Settings" :aria-current="route === '/settings' ? 'page' : undefined" @click.prevent="navigate('/settings')"><Settings2 :size="20" /></a>
       </div>
       <input ref="filePicker" type="file" hidden accept=".krn,.kern,.hum,.thum" @change="importFile" />
     </header>
@@ -709,34 +705,13 @@ onBeforeUnmount(() => {
         </div>
         <Transition><output v-if="zoomIndicator !== null" class="zoom-indicator" aria-live="polite">{{ zoomIndicator }}%</output></Transition>
 
-        <div v-if="current" class="reader-controls">
-          <div class="transport" aria-label="Playback controls">
-            <button type="button" class="play-button" :disabled="performanceLoading || (!rendered && !audio.state.loading && !audio.state.playing)" :title="audio.state.loading ? 'Cancel rendering' : audio.state.playing ? 'Pause' : 'Play'" :aria-label="audio.state.loading ? 'Cancel audio rendering' : audio.state.playing ? 'Pause' : 'Play'" @click="togglePlayback">
-              <span v-if="audio.state.loading" class="spinner"></span><Pause v-else-if="audio.state.playing" :size="18" /><Play v-else :size="18" />
-            </button>
-            <label class="floating-speed">
-              <span class="sr-only">Playback speed</span>
-              <input v-model.number="preferences.rate" type="range" min="0.5" max="2" step="0.05" />
-              <output>{{ Number(preferences.rate).toFixed(2).replace(/0$/, '').replace(/\.$/, '') }}×</output>
-            </label>
-            <button type="button" class="icon-button recording-button" :class="{ 'has-recording': performance }" :title="performance?.recording.label || 'Score MIDI'" aria-label="Choose recording" @click="openRecordings">
-              <Headphones :size="17" />
-            </button>
-            <button v-if="focus" class="icon-button" type="button" title="Exit reading mode" aria-label="Exit reading mode" @click="focus = false"><Minimize :size="18" /></button>
-          </div>
-        </div>
-
-        <div v-if="current" class="edge-timeline" :style="{ '--progress': progress + '%' }">
-          <div class="timeline-labels">
-            <output class="time-display" aria-label="Playback time">{{ clock(position / preferences.rate) }} / {{ clock(duration / preferences.rate) }}</output>
-            <output class="page-display" aria-label="Visible pages">{{ firstVisiblePage }}<template v-if="lastVisiblePage > firstVisiblePage">–{{ lastVisiblePage }}</template> / {{ pages }}</output>
-          </div>
-          <input
-            type="range" aria-label="Playback position" :aria-valuetext="clock(position / preferences.rate) + ' of ' + clock(duration / preferences.rate) + ', page ' + page + ' of ' + pages"
-            :value="position / preferences.rate" :max="duration / preferences.rate || 1" step="0.01" :disabled="!duration"
-            @input="movePosition(Number($event.target.value) * preferences.rate, true)"
-          />
-        </div>
+        <PlaybackControls v-if="current" :playing="audio.state.playing" :loading="audio.state.loading"
+          :disabled="performanceLoading || (!rendered && !audio.state.loading && !audio.state.playing)"
+          :recording="performance?.recording.label" :rate="preferences.rate" :position="position" :duration="duration"
+          :page="page" :first-page="firstVisiblePage" :last-page="lastVisiblePage" :pages="pages"
+          @toggle="togglePlayback" @recordings="openRecordings" @rate="preferences.rate = $event" @seek="movePosition($event, true)">
+          <button v-if="focus" class="icon-button" type="button" title="Exit reading mode" aria-label="Exit reading mode" @click="focus = false"><Minimize :size="18" /></button>
+        </PlaybackControls>
       </div>
     </main>
 

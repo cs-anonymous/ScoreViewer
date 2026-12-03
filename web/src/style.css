@@ -203,7 +203,7 @@ dialog p[role=alert] { color: #853b20; }
   .library-panel-heading { flex-wrap: wrap; }
   .search-field { width: 100%; }
   .top-actions .icon-button { min-width: 31px; padding: .22rem; }
-  .reader-controls { justify-content: flex-start; left: 9px; }
+  .reader-controls { bottom: max(40px, calc(env(safe-area-inset-bottom) + 25px)); }
   .timeline-labels { right: 7px; bottom: 12px; gap: .28rem; padding-inline: .37rem; font-size: .70rem; }
   .page-display { padding-left: .28rem; }
 }

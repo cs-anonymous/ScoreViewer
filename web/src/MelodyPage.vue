@@ -1,7 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { AudioLines, BookOpen, Headphones, LibraryBig, Pause, Play, Search, X } from '@lucide/vue'
+import { BookOpen, LibraryBig, Search, Settings2, X } from '@lucide/vue'
+import PlaybackControls from './PlaybackControls.vue'
 import { createMelodyScene } from './melodyScene.js'
+import {
+  CAMERA_ELEVATION, CAMERA_FIELD_OF_VIEW, CAMERA_PRESETS, DEFAULT_CAMERA_VIEW,
+  LIGHT_BRIGHTNESS, LIGHT_TEMPERATURE, SCORE_TILT,
+} from './melodyView.js'
 import { loadRecording, recordingUrl } from './recordingPlayback.js'
 import { usePlayback } from './usePlayback.js'
 
@@ -18,6 +23,15 @@ const recordingPicker = ref(null)
 const score = shallowRef(null)
 const engraving = shallowRef(null)
 const layout = ref(localStorage.getItem('scoreviewer-melody-layout') === 'line' ? 'line' : 'pages')
+const page = ref(1)
+const viewControls = [
+  { key: 'elevation', label: 'View angle', range: CAMERA_ELEVATION, unit: '°', step: 1 },
+  { key: 'fieldOfView', label: 'Field of view', range: CAMERA_FIELD_OF_VIEW, unit: '°', step: 1 },
+  { key: 'scoreTilt', label: 'Score tilt', range: SCORE_TILT, unit: '°', step: 1 },
+  { key: 'lightBrightness', label: 'Brightness', range: LIGHT_BRIGHTNESS, unit: '%', step: 1 },
+  { key: 'lightTemperature', label: 'Color temperature', range: LIGHT_TEMPERATURE, unit: ' K', step: 100 },
+]
+const view = ref(readView())
 const position = ref(0)
 const renderProblem = ref('')
 const sceneProblem = ref('')
@@ -56,6 +70,27 @@ const recordingMatches = computed(() => {
   return recordings.value.filter(item => [item.label, item.performer, item.dataset].join(' ').toLocaleLowerCase().includes(query))
 })
 
+function readView() {
+  const settings = { ...DEFAULT_CAMERA_VIEW }
+  try {
+    const saved = JSON.parse(localStorage.getItem('scoreviewer-melody-view'))
+    for (const { key, range } of viewControls) {
+      const value = saved?.[key]
+      if (Number.isFinite(value)) settings[key] = Math.min(range.max, Math.max(range.min, value))
+    }
+    if (saved?.backgroundLight === 'overhead') settings.backgroundLight = 'overhead'
+  } catch {
+    // Use the original defaults if the stored settings are malformed.
+  }
+  return settings
+}
+
+function setView(options) {
+  view.value = { ...view.value, ...options }
+  scene?.setView(view.value)
+  localStorage.setItem('scoreviewer-melody-view', JSON.stringify(view.value))
+}
+
 function viewer() {
   return editor.value?.contentWindow?.ScoreViewer
 }
@@ -75,7 +110,7 @@ function follow(immediate = false) {
   if (performance.value && !match) return
   scene?.setPosition({
     milliseconds: match?.milliseconds ?? position.value * 1000,
-    ids: match?.ids, anchor: match?.anchor, playing: audio.state.playing,
+    seconds: position.value, ids: match?.ids, anchor: match?.anchor, playing: audio.state.playing,
   }, immediate)
 }
 
@@ -118,7 +153,11 @@ async function engrave() {
       if (version !== engravingVersion) return
       performance.value = next
     }
+    page.value = 1
+    sceneProblem.value = ''
     scene?.setScore(result)
+    const timeline = performance.value?.timeline
+    if (timeline) scene?.setPerformance(timeline.notes, timeline.atScoreTime)
     engraving.value = result
     follow(true)
   } catch (error) {
@@ -145,6 +184,7 @@ async function loadScore(id) {
   engravingVersion++
   audio.reset()
   scene?.setScore(null)
+  page.value = 1
   score.value = null
   engraving.value = null
   scoreTimemap = []
@@ -213,6 +253,7 @@ async function chooseRecording(recording) {
     const wasPlaying = audio.state.playing
     audio.reset()
     performance.value = next
+    scene?.setPerformance(next?.timeline?.notes, next?.timeline?.atScoreTime)
     position.value = Math.min(duration.value, next ? next.timeline?.atScoreTime(reference) ?? 0 : reference / 1000)
     follow(true)
     recordingPicker.value.close()
@@ -240,11 +281,6 @@ function togglePlayback() {
   void audio.play()
 }
 
-function clock(seconds) {
-  const value = Math.floor(seconds || 0)
-  return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0')
-}
-
 function openScorePicker() {
   scoreQuery.value = ''
   scorePicker.value.showModal()
@@ -267,7 +303,11 @@ onMounted(() => {
     if (props.scoreId && !viewerReady) renderProblem.value = 'The engraving engine could not start. Reload to try again.'
   }, 15000)
   try {
-    scene = createMelodyScene(stage.value, { onError: error => { sceneProblem.value = error?.message || String(error) } })
+    scene = createMelodyScene(stage.value, {
+      onError: error => { sceneProblem.value = error?.message || String(error) },
+      onPageChange: number => { page.value = number },
+    })
+    scene.setView(view.value)
   } catch (error) {
     sceneProblem.value = error.message
   }
@@ -291,50 +331,61 @@ onBeforeUnmount(() => {
     <iframe ref="editor" class="melody-engine" src="/vhv/?scoreviewer=1&workspace=melody"
       title="Melody engraving engine" tabindex="-1" aria-hidden="true" @load="setupViewer" />
 
-    <header class="melody-toolbar">
-      <button class="melody-button" type="button" @click="openScorePicker"><LibraryBig :size="17" /> Choose score</button>
-      <div v-if="score" class="melody-layout" role="group" aria-label="Score layout">
+    <Teleport to="#melody-actions">
+      <button class="icon-button" type="button" :title="score?.title || 'Choose score'" aria-label="Choose score"
+        @click="openScorePicker"><LibraryBig :size="19" /></button>
+      <button class="icon-button" type="button" title="Melody settings" aria-label="Melody settings"
+        popovertarget="melody-settings"><Settings2 :size="20" /></button>
+    </Teleport>
+
+    <section id="melody-settings" class="melody-settings" popover aria-labelledby="melody-settings-title">
+      <header class="recordings-heading">
+        <h2 id="melody-settings-title">Melody settings</h2>
+        <button class="icon-button" type="button" aria-label="Close Melody settings"
+          popovertarget="melody-settings" popovertargetaction="hide"><X :size="18" /></button>
+      </header>
+      <div class="melody-options" role="group" aria-label="Score layout">
         <button type="button" :aria-pressed="layout === 'pages'" @click="layout = 'pages'">Original pages</button>
         <button type="button" :aria-pressed="layout === 'line'" @click="layout = 'line'">Single line</button>
       </div>
-    </header>
+      <div class="melody-options" role="group" aria-label="Camera presets">
+        <button v-for="preset in CAMERA_PRESETS" :key="preset.label" type="button"
+          :aria-pressed="Object.entries(preset.view).every(([key, value]) => view[key] === value)"
+          @click="setView(preset.view)">{{ preset.label }}</button>
+      </div>
+      <div v-for="{ key, label, range, unit, step } in viewControls" :key="key" class="melody-setting">
+        <label :for="'melody-' + key">{{ label }}</label>
+        <output :for="'melody-' + key">{{ view[key] }}{{ unit }}</output>
+        <input :id="'melody-' + key" type="range" :min="range.min" :max="range.max" :step="step" :value="view[key]"
+          @input="setView({ [key]: $event.target.valueAsNumber })" />
+      </div>
+      <label class="melody-light">
+        Background light
+        <select :value="view.backgroundLight" @change="setView({ backgroundLight: $event.target.value })">
+          <option value="overhead">Overhead directional light</option>
+          <option value="camera">Focus point light</option>
+        </select>
+      </label>
+      <footer class="melody-settings-footer">
+        <button class="text-button" type="button" @click="setView(DEFAULT_CAMERA_VIEW)">Reset view</button>
+        <a class="text-button" href="/settings" @click.prevent="emit('navigate', '/settings')">App settings</a>
+      </footer>
+    </section>
 
     <div v-if="!score || !engraving || engravingScore || sceneProblem" class="melody-empty">
       <p v-if="renderProblem || sceneProblem" role="alert">{{ renderProblem || sceneProblem }}</p>
       <p v-else-if="loadingScore || engravingScore || score" role="status">Engraving score…</p>
-      <template v-else>
-        <AudioLines :size="39" :stroke-width="1.2" />
-        <h1>Melody</h1>
-        <button type="button" class="melody-button" @click="openScorePicker"><BookOpen :size="17" /> Browse Library</button>
-      </template>
+      <button v-else type="button" class="secondary" @click="openScorePicker"><BookOpen :size="17" /> Browse Library</button>
     </div>
 
-    <section v-if="score" class="melody-bottom">
-      <div class="melody-title">
-        <h1>{{ score.title }}</h1>
-        <p v-if="score.composer">{{ score.composer }}</p>
-      </div>
-      <p v-if="audio.state.error || performance?.warning || (performance && !performance.timeline)"
-        class="melody-feedback" role="status">{{ audio.state.error || performance?.warning || 'This MIDI has no synchronization data for the score.' }}</p>
-      <div class="melody-player" aria-label="Melody playback">
-        <button type="button" class="melody-play" :disabled="(!engraving || aligning || engravingScore) && !audio.state.playing && !audio.state.loading"
-          :aria-label="audio.state.loading ? 'Cancel audio rendering' : audio.state.playing ? 'Pause' : 'Play'" @click="togglePlayback">
-          <span v-if="audio.state.loading" class="spinner"></span>
-          <Pause v-else-if="audio.state.playing" :size="18" /><Play v-else :size="18" />
-        </button>
-        <button type="button" class="melody-button melody-recording" :disabled="!engraving || engravingScore"
-          aria-label="Choose recording" @click="openRecordingPicker"><Headphones :size="16" /><span>{{ currentRecording?.label || 'Score MIDI' }}</span></button>
-        <label class="melody-speed"><span class="sr-only">Playback speed</span>
-          <select :value="rate" @change="emit('rate', Number($event.target.value))">
-            <option v-for="speed in [...new Set([.5, .75, 1, 1.25, 1.5, 2, rate])].sort((a, b) => a - b)" :key="speed" :value="speed">{{ speed }}×</option>
-          </select>
-        </label>
-        <label class="melody-position"><span class="sr-only">Playback position</span>
-          <input type="range" :value="position / rate" :max="duration / rate || 1" min="0" step=".01" :disabled="!engraving || !duration" @input="seek(Number($event.target.value) * rate)" />
-        </label>
-        <output>{{ clock(position / rate) }} / {{ clock(duration / rate) }}</output>
-      </div>
-    </section>
+    <p v-if="score && (audio.state.error || performance?.warning || (performance && !performance.timeline))"
+      class="melody-feedback" role="status">{{ audio.state.error || performance?.warning || 'This MIDI has no synchronization data for the score.' }}</p>
+    <PlaybackControls v-if="score" :playing="audio.state.playing" :loading="audio.state.loading"
+      :disabled="(!engraving || aligning || engravingScore) && !audio.state.playing && !audio.state.loading"
+      :recordings-disabled="!engraving || engravingScore" :recording="currentRecording?.label"
+      :rate="rate" :position="position" :duration="duration" :page="page"
+      :pages="engraving?.mode === 'pages' ? engraving.pageCount : 0"
+      @toggle="togglePlayback" @recordings="openRecordingPicker" @rate="emit('rate', $event)" @seek="seek" />
 
     <dialog ref="scorePicker" class="recordings-dialog" aria-label="Choose a Library score">
       <div class="recordings-heading"><h2>Choose a Library score</h2><button type="button" class="icon-button" aria-label="Close score picker" @click="scorePicker.close()"><X :size="18" /></button></div>
@@ -371,39 +422,21 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.melody-page { flex: 1; position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: #0d111a; color: #f5f2eb; }
+.melody-page { flex: 1; position: relative; isolation: isolate; min-height: 0; overflow: hidden; background: #000; }
 .melody-stage { position: absolute; z-index: -1; inset: 0; }
 .melody-stage :deep(canvas) { display: block; width: 100%; height: 100%; }
 .melody-engine { position: absolute; overflow: hidden; width: 1024px; height: 740px; top: 0; left: 0; border: 0; visibility: hidden; pointer-events: none; }
-.melody-toolbar { display: flex; justify-content: space-between; align-items: center; gap: .65rem; margin: clamp(.7rem, 2.6vw, 2rem); }
-.melody-button, .melody-layout, .melody-player { background: rgb(21 27 40 / .86); border: 1px solid #a7b4ce36; border-radius: 9px; backdrop-filter: blur(14px); }
-.melody-button { min-height: 37px; padding: .42rem .67rem; display: inline-flex; align-items: center; justify-content: center; gap: .45rem; color: #edeff5; font-size: .82rem; font-weight: 620; white-space: nowrap; }
-.melody-layout { display: flex; gap: .15rem; padding: .2rem; white-space: nowrap; }
-.melody-layout button { background: transparent; border: 0; border-radius: 6px; padding: .42rem .61rem; color: #b9c1d2; font-size: .8rem; }
-.melody-layout button[aria-pressed=true] { color: #fff; background: #334158; }
-.melody-button:hover, .melody-layout button:hover { border-color: #a4b7d6; color: #fff; }
+.melody-settings { inset: max(55px, env(safe-area-inset-top)) clamp(.5rem, 3vw, 2.6rem) auto auto; margin: 0; width: min(21rem, calc(100% - 1rem)); max-height: calc(100dvh - 64px); overflow: auto; padding: .8rem 1rem; color: #162337; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px #0e1c3940; }
+.melody-settings h2 { font-size: 1rem; }
+.melody-options { display: flex; gap: .18rem; margin: .45rem 0 .62rem; padding: .15rem; background: #eff3f8; border-radius: 8px; }
+.melody-options button { flex: 1; padding: .45rem .25rem; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.melody-options button[aria-pressed=true] { color: var(--brand); background: #fff; box-shadow: 0 1px 4px #122b4a25; }
+.melody-setting { display: grid; grid-template-columns: 1fr auto; gap: .18rem .45rem; margin-block: .55rem; font-size: .82rem; }
+.melody-setting input { grid-column: 1 / -1; width: 100%; margin: 0; }
+.melody-setting output { color: var(--muted); font-variant-numeric: tabular-nums; }
+.melody-light { display: grid; gap: .3rem; margin-top: .65rem; font-size: .82rem; }
+.melody-light select { width: 100%; padding: .32rem; color: inherit; background: #fff; border: 1px solid var(--line); border-radius: 6px; }
+.melody-settings-footer { display: flex; justify-content: space-between; margin-top: .45rem; }
 .melody-empty { position: absolute; top: 46%; left: 50%; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: .85rem; text-align: center; width: min(88%, 30rem); color: #ded9d3; }
-.melody-empty h1 { font-weight: 640; font-size: clamp(1.8rem, 5vw, 3rem); letter-spacing: -.035em; }
-.melody-empty > svg { color: #99b5e5; }
-.melody-bottom { margin-top: auto; padding: 2.5rem clamp(.65rem, 3vw, 2.65rem) clamp(.65rem, 2vw, 1.35rem); pointer-events: none; background: linear-gradient(transparent, #0a0e17db); }
-.melody-title { margin-bottom: .8rem; max-width: min(90%, 60rem); }
-.melody-title h1 { font-size: clamp(1.08rem, 2.25vw, 2rem); line-height: 1.18; font-weight: 660; letter-spacing: -.025em; }
-.melody-title p, .melody-feedback { margin-top: .26rem; color: #bfcbdd; font-size: .82rem; }
-.melody-feedback { margin-bottom: .55rem; }
-.melody-player { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; width: min(58rem,100%); padding: .4rem .7rem .4rem .4rem; pointer-events: auto; }
-.melody-play { flex: 0 0 38px; height: 38px; display: grid; place-items: center; border: 0; border-radius: 7px; color: #122038; background: #d0dfff; }
-.melody-recording { max-width: min(18rem,36vw); min-height: 33px; }
-.melody-recording svg { flex: 0 0 auto; }
-.melody-recording span { overflow: hidden; text-overflow: ellipsis; }
-.melody-speed select { padding: .35rem; border: 1px solid #a7b4ce36; border-radius: 6px; background: #171e2b; color: #edeff5; font-size: .8rem; }
-.melody-position { flex: 1 1 8rem; min-width: 0; display: flex; }
-.melody-position input { width: 100%; accent-color: #a4c6ff; cursor: pointer; }
-.melody-player output { color: #c8d2e3; font-size: .75rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.recordings-dialog { color: #162337; }
-@media (max-width: 500px) {
-  .melody-toolbar { margin: .5rem; gap: .2rem; }
-  .melody-button, .melody-layout button { padding-inline: .4rem; }
-  .melody-position { order: 2; flex-basis: 100%; }
-  .melody-player output { margin-left: auto; }
-}
+.melody-feedback { position: absolute; bottom: 70px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 1rem); padding: .36rem .65rem; border-radius: 8px; color: #fff; background: #222; font-size: .8rem; text-align: center; }
 </style>

@@ -17,6 +17,7 @@ class MidiNote:
     pitch: int
     start: float
     end: float
+    velocity: int
 
 
 @dataclass(frozen=True)
@@ -76,8 +77,8 @@ def read_midi(path: Path) -> MidiScore:
 
     # PianoCoRe uses onset, pitch, end, velocity to index simultaneous notes.
     notes = [
-        MidiNote(start / midi.ticks_per_beat, pitch, seconds_at(start), seconds_at(end))
-        for start, pitch, end, _ in sorted(note_ticks)
+        MidiNote(start / midi.ticks_per_beat, pitch, seconds_at(start), seconds_at(end), velocity)
+        for start, pitch, end, velocity in sorted(note_ticks)
     ]
     return MidiScore(notes, tempo_ticks, tempo_seconds, tempos, midi.ticks_per_beat, seconds_at(last_tick))
 
@@ -91,7 +92,7 @@ def notes_by_pitch(notes: list[MidiNote]) -> dict[int, list[tuple[int, MidiNote]
 
 def pianocore_notes(
     path: Path, score: list[MidiNote], performance: list[MidiNote]
-) -> list[tuple[float, int, float]]:
+) -> list[tuple[float, int, float, int]]:
     by_pitch = notes_by_pitch(performance)
     result = []
     used = set()
@@ -125,7 +126,7 @@ def pianocore_notes(
             if match:
                 index, performance_note = match
                 used.add(index)
-                result.append((performance_note.start, int(score_index), performance_note.end))
+                result.append((performance_note.start, int(score_index), performance_note.end, performance_note.velocity))
     return sorted(result)
 
 
@@ -145,7 +146,7 @@ def read_asap_beats(path: Path) -> list[float]:
 
 def asap_notes(
     anchors: list[tuple[float, float]], score: list[MidiNote], performance: list[MidiNote]
-) -> list[tuple[float, int, float]]:
+) -> list[tuple[float, int, float, int]]:
     score_beats = [beat for beat, _ in anchors]
     projected = []
     for note in score:
@@ -174,15 +175,15 @@ def asap_notes(
             chosen = min(range(first, last), key=lambda index: abs(candidates[index][1].start - expected))
             note = candidates[chosen][1]
             cursor = chosen + 1
-            result.append((note.start, score_index, note.end))
+            result.append((note.start, score_index, note.end, note.velocity))
     return sorted(result)
 
 
 def note_anchors(
-    score: list[MidiNote], notes: list[tuple[float, int, float]]
+    score: list[MidiNote], notes: list[tuple[float, int, float, int]]
 ) -> list[tuple[float, float]]:
     changes = defaultdict(list)
-    for stamp, score_index, _ in notes:
+    for stamp, score_index, _, _ in notes:
         changes[score[score_index].beat].append(stamp)
     anchors = []
     for beat, stamps in sorted(changes.items()):
@@ -221,7 +222,7 @@ def build_alignment(
     return {
         'kind': kind,
         'scoreNotes': [(note.beat, note.pitch) for note in score.notes],
-        'notes': [(round(start, 6), index, round(end, 6)) for start, index, end in notes]
+        'notes': [(round(start, 6), index, round(end, 6), velocity) for start, index, end, velocity in notes]
         if kind in {'note', 'inferred'} else [],
         'anchors': [(beat, round(stamp, 6)) for beat, stamp in anchors],
         'coverage': len(notes) / len(score.notes) if score.notes else 0,

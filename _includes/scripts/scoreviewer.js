@@ -373,10 +373,16 @@ function prepareMelodyPage(source, number, layout, singleLine) {
     };
     for (const system of svg.querySelectorAll("g.system")) {
       const {y: systemY} = center(system);
+      const staffIndex = new Map();
+      for (const measure of system.querySelectorAll("g.measure")) {
+        [...measure.querySelectorAll(":scope > g.staff")].forEach((staff, index) => staffIndex.set(staff, index));
+      }
       for (const element of system.querySelectorAll("g.note[id], g.rest[id], g.mRest[id], g.multiRest[id], g.measure[id]")) {
         const head = element.querySelector(".notehead") ?? element;
         const {x, y} = center(head, element.classList.contains("measure") ? 0 : 0.5);
-        if (Number.isFinite(x) && Number.isFinite(y)) anchors[element.id] = {x, y, systemY};
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          anchors[element.id] = {x, y, systemY, staff: staffIndex.get(element.closest("g.staff"))};
+        }
       }
     }
     return {svg: new XMLSerializer().serializeToString(svg), width, height, anchors};
