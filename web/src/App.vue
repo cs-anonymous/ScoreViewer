@@ -2,12 +2,16 @@
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   BookOpen, CodeXml, FilePlus, LibraryBig,
-  AudioLines, Columns2, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, Settings2, Tag, UserRound, X,
+  AudioLines, Columns2, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, Tag, UserRound, X,
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
 import PlaybackControls from './PlaybackControls.vue'
-import AccountDialog from './AccountDialog.vue'
+import AccountPage from './AccountPage.vue'
+import HomePage from './HomePage.vue'
+import PanelSettings from './PanelSettings.vue'
+import SettingsDropdown from './SettingsDropdown.vue'
+import { READER_DEFAULTS } from './panelSettings.js'
 import { useAccount } from './useAccount.js'
 import { usePlayback } from './usePlayback'
 import { loadRecording, recordingUrl } from './recordingPlayback'
@@ -17,10 +21,6 @@ const MelodyPage = defineAsyncComponent(() => import('./MelodyPage.vue'))
 const editor = ref(null)
 const workspace = ref(null)
 const omr = ref(null)
-const library = ref(null)
-const melody = ref(null)
-const readerSettings = ref(null)
-const accountDialog = ref(null)
 const filePicker = ref(null)
 const dialog = ref(null)
 const tagsDialog = ref(null)
@@ -29,6 +29,9 @@ const scores = ref([])
 const tabs = ref([])
 const activeKey = ref(null)
 const route = ref(location.pathname)
+const homeSessionProblem = ref('')
+const sessionLoading = ref(true)
+let postAuthRoute
 const loadingLibrary = ref(true)
 const ready = ref(false)
 let pendingScore
@@ -58,21 +61,18 @@ const {
   account, globalSettings, saveSettings, pageSettings, soundFont, refreshAccount,
   changeSession, saveProfile, fontInfo, uploadSoundFont, removeSoundFont,
 } = useAccount()
-const readerDefaults = { showSource: false, compactSource: true, breaks: 'source', zoom: 42, readingMode: 'scroll', pagesPerRow: 1 }
-const preferences = computed(() => ({ ...readerDefaults, ...pageSettings.value.reader }))
+const preferences = computed(() => ({ ...READER_DEFAULTS, ...pageSettings.value.reader }))
 const rate = ref(globalSettings.value.rate)
 const current = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
 const omrRoute = computed(() => route.value === '/omr' || route.value.startsWith('/omr/'))
 const omrTask = computed(() => route.value.split('/')[2] || null)
 const melodyRoute = computed(() => route.value === '/melody' || route.value.startsWith('/melody/'))
-const reader = computed(() => !omrRoute.value && route.value !== '/library')
+const accountRoute = computed(() => route.value === '/account')
+const reader = computed(() => route.value === '/reader' || melodyRoute.value)
 const showMelodySource = computed(() => pageSettings.value.melody?.showSource === true)
 const melodyPage = ref({ page: 0, pages: 0 })
-const settingsTitle = computed(() => {
-  if (melodyRoute.value) return 'Melody settings'
-  if (omrRoute.value) return 'OMR settings'
-  return reader.value ? 'Reader settings' : 'Library settings'
-})
+const settingsSection = computed(() => melodyRoute.value ? 'melody' : omrRoute.value ? 'omr' : route.value === '/library' ? 'library' : 'reader')
+const settingsTitle = computed(() => ({ melody: 'Melody', omr: 'OMR', library: 'Library', reader: 'Reader' })[settingsSection.value] + ' settings')
 const currentTags = computed(() => current.value ? tagsFrom(current.value.text, current.value.tags) : [])
 
 let startupTimer
@@ -94,22 +94,16 @@ let recordingsRequest
 let performanceRequest
 let libraryRequest
 let openingScore
-const accountReady = ref(false)
-const workspaceVersion = ref(0)
-
 function setReader(change) {
-  saveSettings('reader', { ...preferences.value, ...change }).catch(error => { problem.value = error.message })
+  setPageSettings('reader', change)
 }
 
 function setPageSettings(scope, settings) {
   return saveSettings(scope, settings).catch(error => { problem.value = error.message })
 }
 
-function openSettings() {
-  if (melodyRoute.value) melody.value?.openSettings()
-  else if (omrRoute.value) omr.value?.openSettings()
-  else if (!reader.value) library.value?.openSettings()
-  else readerSettings.value.showModal()
+function changePanelSettings(change) {
+  setPageSettings(settingsSection.value, change)
 }
 
 function tagsFrom(text, fallback = []) {
@@ -303,12 +297,18 @@ function updateRoute() {
 
 function setRoute() {
   const previous = route.value
-  route.value = location.pathname
+  let destination = location.pathname === '/settings' ? '/account' : location.pathname
+  if (!account.value && destination !== '/') {
+    postAuthRoute = destination
+    destination = '/'
+  }
+  if (location.pathname !== destination) history.replaceState(null, '', destination)
+  route.value = destination
   if (previous !== route.value && (previous === '/library' || !reader.value)) focus.value = false
   if (!reader.value) audio.pause()
   else if (melodyRoute.value) {
     const id = route.value.split('/')[2]
-    if (accountReady.value && id && id !== current.value?.id) void openScore(id, true)
+    if (id && id !== current.value?.id) void openScore(id, true)
   } else void nextTick(() => {
     applyPreferences()
     followPosition(true)
@@ -317,7 +317,7 @@ function setRoute() {
 
 function toggleMelody() {
   if (melodyRoute.value) {
-    navigate('/')
+    navigate('/reader')
     return
   }
   syncText()
@@ -328,7 +328,7 @@ function toggleMelody() {
 
 function toggleSource() {
   if (melodyRoute.value) {
-    setPageSettings('melody', { ...pageSettings.value.melody, showSource: !showMelodySource.value })
+    setPageSettings('melody', { showSource: !showMelodySource.value })
   } else setReader({ showSource: !preferences.value.showSource })
 }
 
@@ -357,7 +357,7 @@ async function openOmrScore(id) {
       return
     }
   }
-  navigate('/', true)
+  navigate('/reader', true)
   await openScore(id)
 }
 
@@ -384,20 +384,23 @@ async function loadLibrary() {
   }
 }
 
-async function switchAccount(action, credentials) {
+async function signOut() {
   if (busy.value) throw new Error('Wait for the score operation to finish.')
   if (omr.value?.canLeave?.() === false) return
   syncText()
-  if (tabs.value.some(tab => tab.dirty) && !window.confirm('Switch accounts and discard unsaved score changes?')) return
-  await changeSession(action, credentials)
+  if (tabs.value.some(tab => tab.dirty) && !window.confirm('Sign out and discard unsaved score changes?')) return
+  await changeSession('logout')
   openingScore?.abort()
+  libraryRequest?.abort()
   pendingScore = undefined
+  postAuthRoute = undefined
   activeKey.value = null
   tabs.value = []
   scores.value = []
   clearRecordings()
   resetPlayback()
-  bridge()?.open('')
+  ready.value = false
+  starting.value = true
   rendered.value = false
   page.value = 0
   pages.value = 0
@@ -405,10 +408,16 @@ async function switchAccount(action, credentials) {
   problem.value = ''
   feedback.value = ''
   focus.value = false
-  rate.value = globalSettings.value.rate
-  workspaceVersion.value++
-  if (melodyRoute.value || omrTask.value) navigate('/', true)
-  await loadLibrary()
+  navigate('/', true)
+}
+
+async function homeSession(action, credentials) {
+  homeSessionProblem.value = ''
+  await changeSession(action, credentials)
+  const destination = postAuthRoute || '/reader'
+  postAuthRoute = undefined
+  navigate(destination, true)
+  void loadLibrary()
 }
 
 function request(method, data) {
@@ -427,7 +436,7 @@ function syncText() {
 function activate(tab, showMelody = false) {
   if (!ready.value) return
   if (current.value?.key === tab.key) {
-    if (!showMelody) navigate('/')
+    if (!showMelody) navigate('/reader')
     return
   }
   syncText()
@@ -443,7 +452,7 @@ function activate(tab, showMelody = false) {
   pages.value = 0
   melodyPage.value = { page: 0, pages: 0 }
   activeKey.value = tab.key
-  navigate(showMelody ? (tab.id ? '/melody/' + tab.id : '/melody') : '/')
+  navigate(showMelody ? (tab.id ? '/melody/' + tab.id : '/melody') : '/reader')
   try {
     const viewer = bridge()
     viewer.open(tab.text)
@@ -715,27 +724,27 @@ function beforeUnload(event) {
   if (tabs.value.some(tab => tab.dirty)) event.preventDefault()
 }
 
+watch(editor, frame => {
+  clearTimeout(startupTimer)
+  if (!frame || ready.value) return
+  startupTimer = setTimeout(() => {
+    if (ready.value) return
+    starting.value = false
+    problem.value = 'The score editor could not start. Reload the page to try again.'
+  }, 15000)
+})
+
 onMounted(async () => {
   addEventListener('message', receive)
   addEventListener('popstate', updateRoute)
   addEventListener('keydown', keydown)
   addEventListener('beforeunload', beforeUnload)
   document.addEventListener('fullscreenchange', fullscreenChanged)
-  startupTimer = setTimeout(() => {
-    if (!ready.value) {
-      starting.value = false
-      problem.value = 'The score editor could not start. Reload the page to try again.'
-    }
-  }, 15000)
   try { await refreshAccount() }
-  catch (error) { problem.value = error.message }
-  accountReady.value = true
-  if (route.value === '/settings') {
-    history.replaceState(null, '', '/')
-    setRoute()
-    accountDialog.value?.open()
-  } else setRoute()
-  await loadLibrary()
+  catch (error) { homeSessionProblem.value = error.message }
+  sessionLoading.value = false
+  setRoute()
+  if (account.value) void loadLibrary()
 })
 
 onBeforeUnmount(() => {
@@ -755,11 +764,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader }">
+  <HomePage v-if="!account || route === '/'" :user="account" :change-session="homeSession" :checking="sessionLoading"
+    :session-problem="homeSessionProblem" @enter="navigate('/reader')" />
+
+  <div v-if="account" v-show="route !== '/'" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader }">
     <header class="app-header">
       <a class="brand" href="/" @click.prevent="navigate('/')"><span class="brand-icon"><Music2 :size="19" /></span>ScoreViewer</a>
       <nav aria-label="Main navigation">
-        <a href="/" :aria-current="reader ? 'page' : undefined" @click.prevent="navigate('/')"><BookOpen :size="17" /> Reader</a>
+        <a href="/reader" :aria-current="reader ? 'page' : undefined" @click.prevent="navigate('/reader')"><BookOpen :size="17" /> Reader</a>
         <a href="/library" :aria-current="route === '/library' ? 'page' : undefined" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Library</a>
         <a href="/omr" :aria-current="omrRoute ? 'page' : undefined" @click.prevent="navigate('/omr')"><ScanLine :size="17" /> OMR</a>
       </nav>
@@ -779,8 +791,14 @@ onBeforeUnmount(() => {
             <button type="button" class="icon-button" :title="current.writable ? 'Save' : 'Save to library'" :aria-label="current.writable ? 'Save' : 'Save to library'" :disabled="busy || (current.writable && !current.dirty)" @click="save()"><Save :size="19" /></button>
           </template>
         </template>
-        <button type="button" class="icon-button" :aria-label="settingsTitle" :title="settingsTitle" @click="openSettings"><Settings2 :size="20" /></button>
-        <button type="button" class="icon-button" aria-label="Account" :title="account ? account.displayName || account.username : 'Sign in'" :disabled="!accountReady" @click="accountDialog.open()"><UserRound :size="19" /></button>
+        <SettingsDropdown v-if="!accountRoute" :title="settingsTitle" :route-key="route">
+          <template #default="{ close }">
+            <PanelSettings :section="settingsSection" :settings="pageSettings[settingsSection]" @change="changePanelSettings" />
+            <button v-if="current && settingsSection === 'reader'" class="text-button" type="button" @click="close(); editTags()">Edit score tags</button>
+          </template>
+        </SettingsDropdown>
+        <a class="icon-button" href="/account" aria-label="Account settings" :aria-current="accountRoute ? 'page' : undefined"
+          :title="account.displayName || account.username" @click.prevent="navigate('/account')"><UserRound :size="19" /></a>
       </div>
       <input ref="filePicker" type="file" hidden accept=".krn,.kern,.hum,.thum" @change="importFile" />
     </header>
@@ -790,28 +808,15 @@ onBeforeUnmount(() => {
       <button type="button" class="icon-button" aria-label="Dismiss message" @click="problem = ''; feedback = ''"><X :size="17" /></button>
     </div>
 
-    <LibraryPage v-if="route === '/library'" ref="library" :key="workspaceVersion" :scores="scores" :tabs="tabs" :loading="loadingLibrary"
-      :settings="pageSettings.library" @settings="setPageSettings('library', $event)" @open="openScore" @import="filePicker.click()" />
+    <AccountPage v-if="accountRoute" :user="account" :page-settings="pageSettings" :global-settings="globalSettings" :font-info="fontInfo"
+      :save-profile="saveProfile" :save-settings="saveSettings"
+      :upload-sound-font="uploadSoundFont" :remove-sound-font="removeSoundFont" :sign-out="signOut" />
 
-    <OmrPage v-if="omrRoute && accountReady" ref="omr" :key="workspaceVersion" :task-id="omrTask"
-      :settings="pageSettings.omr" @settings="setPageSettings('omr', $event)" @navigate="navigate" @open-score="openOmrScore" />
+    <LibraryPage v-if="route === '/library'" :scores="scores" :tabs="tabs" :loading="loadingLibrary"
+      :settings="pageSettings.library" @open="openScore" @import="filePicker.click()" />
 
-    <dialog ref="readerSettings" class="page-settings-dialog" aria-labelledby="reader-settings-title">
-      <header class="recordings-heading">
-        <h2 id="reader-settings-title">Reader settings</h2>
-        <button type="button" class="icon-button" aria-label="Close Reader settings" @click="readerSettings.close()"><X :size="18" /></button>
-      </header>
-      <label class="setting-row"><span>Show Humdrum source</span><input :checked="preferences.showSource" class="switch" type="checkbox" @change="setReader({ showSource: $event.target.checked })" /></label>
-      <label class="setting-row"><span>Compact Kern notation</span><input :checked="preferences.compactSource" class="switch" type="checkbox" @change="setReader({ compactSource: $event.target.checked })" /></label>
-      <label class="setting-row"><span>Page layout</span><select :value="preferences.breaks" @change="setReader({ breaks: $event.target.value })"><option value="source">Original when available</option><option value="auto">Automatic</option><option value="line">System breaks</option><option value="none">Continuous</option></select></label>
-      <label class="setting-row"><span>Reading direction</span><select :value="preferences.readingMode" @change="setReader({ readingMode: $event.target.value })"><option value="scroll">Vertical scroll</option><option value="page">Horizontal paging</option></select></label>
-      <label class="setting-row"><span>Pages per row</span><select :value="preferences.pagesPerRow" @change="setReader({ pagesPerRow: Number($event.target.value) })"><option v-for="count in 4" :key="count" :value="count">{{ count }}</option></select></label>
-      <button v-if="current" class="text-button" type="button" @click="readerSettings.close(); editTags()">Edit score tags</button>
-    </dialog>
-
-    <AccountDialog ref="accountDialog" :user="account" :global-settings="globalSettings" :font-info="fontInfo"
-      :change-session="switchAccount" :save-profile="saveProfile" :save-global="settings => saveSettings('global', settings)"
-      :upload-sound-font="uploadSoundFont" :remove-sound-font="removeSoundFont" />
+    <OmrPage v-if="omrRoute" ref="omr" :task-id="omrTask"
+      :settings="pageSettings.omr" @navigate="navigate" @open-score="openOmrScore" />
 
     <main v-show="reader" class="reader">
       <div v-if="tabs.length" class="tab-strip" aria-label="Open scores">
@@ -835,14 +840,14 @@ onBeforeUnmount(() => {
         <div v-if="melodyRoute" class="melody-workspace">
           <textarea v-if="current && showMelodySource && !focus" class="melody-source" aria-label="Read-only Humdrum source"
             :value="current.text" readonly wrap="off" spellcheck="false" />
-          <MelodyPage ref="melody" :text="current?.text" :settings="pageSettings.melody" :position="position"
+          <MelodyPage :text="current?.text" :settings="pageSettings.melody" :position="position"
             :playing="audio.state.playing" :timeline="performance?.timeline" :recording-selected="Boolean(performance)"
-            @settings="setPageSettings('melody', $event)" @page="melodyPage = $event" />
+            @page="melodyPage = $event" />
         </div>
         <div v-if="!current" class="reader-empty">
           <span class="empty-icon"><BookOpen :size="33" :stroke-width="1.5" /></span>
           <h1>{{ starting ? 'Starting the reader…' : 'Open a score' }}</h1>
-          <div v-if="!starting" class="empty-actions"><a class="primary" href="/library" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Browse library</a><button class="secondary" :disabled="!ready" type="button" @click="filePicker.click()"><FilePlus :size="17" /> Open file</button></div>
+        <div v-if="!starting" class="empty-actions"><a class="primary" href="/library" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Browse library</a><button class="secondary" :disabled="!ready" type="button" @click="filePicker.click()"><FilePlus :size="17" /> Open file</button></div>
         </div>
         <Transition><output v-if="!melodyRoute && zoomIndicator !== null" class="zoom-indicator" aria-live="polite">{{ zoomIndicator }}%</output></Transition>
 

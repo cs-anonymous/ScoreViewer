@@ -23,3 +23,21 @@ export const DEFAULT_CAMERA_VIEW = {
   backgroundLight: 'camera',
   lightTemperature: LIGHT_TEMPERATURE.initial,
 }
+
+export const CAMERA_CONTROLS = [
+  { key: 'elevation', label: 'View angle', range: CAMERA_ELEVATION, unit: '°', step: 1 },
+  { key: 'fieldOfView', label: 'Field of view', range: CAMERA_FIELD_OF_VIEW, unit: '°', step: 1 },
+  { key: 'scoreTilt', label: 'Score tilt', range: SCORE_TILT, unit: '°', step: 1 },
+  { key: 'lightBrightness', label: 'Brightness', range: LIGHT_BRIGHTNESS, unit: '%', step: 1 },
+  { key: 'lightTemperature', label: 'Color temperature', range: LIGHT_TEMPERATURE, unit: ' K', step: 100 },
+]
+
+export function cameraView(settings) {
+  const view = { ...DEFAULT_CAMERA_VIEW }
+  for (const { key, range } of CAMERA_CONTROLS) {
+    const value = settings[key]
+    if (Number.isFinite(value)) view[key] = Math.min(range.max, Math.max(range.min, value))
+  }
+  if (settings.backgroundLight === 'overhead') view.backgroundLight = 'overhead'
+  return view
+}

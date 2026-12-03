@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, StringConstraints, ValidationError
@@ -81,7 +81,7 @@ def page_details(page: sqlite3.Row) -> dict:
 
 class OmrJobs:
     def __init__(self, root: Path, validate_score: Callable[[str], str], export_score: Callable,
-                 owner_for: Callable[[Request, Response | None], str | None]):
+                 owner_for: Callable[[Request], str]):
         self.root = root
         self.validate_score = validate_score
         self.export_score = export_score
@@ -191,11 +191,11 @@ class OmrJobs:
     def list_jobs(self, request: Request):
         with self.database() as db:
             jobs = db.execute('SELECT * FROM jobs WHERE owner = ? ORDER BY created_at DESC',
-                              (self.owner_for(request, None),)).fetchall()
+                              (self.owner_for(request),)).fetchall()
             return [self.summary(job, self.page_list(db, job['id'])) for job in jobs]
 
     def detail(self, key: str, request: Request):
-        return self.job_details(key, self.owner_for(request, None))
+        return self.job_details(key, self.owner_for(request))
 
     def job_details(self, key, owner):
         with self.database() as db:
@@ -206,7 +206,7 @@ class OmrJobs:
                 for page in pages
             ]}
 
-    def upload(self, request: Request, response: Response, file: Annotated[UploadFile, File()]):
+    def upload(self, request: Request, file: Annotated[UploadFile, File()]):
         raw_name = (file.filename or '').replace('\\', '/').rsplit('/', 1)[-1]
         filename = re.sub(r'[\x00-\x1f\x7f]', '', raw_name).strip()
         if Path(filename).suffix.lower() not in {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}:
@@ -215,7 +215,7 @@ class OmrJobs:
             raise HTTPException(422, 'The filename exceeds 250 characters.')
         if file.size and file.size > MAX_UPLOAD_BYTES:
             raise HTTPException(413, 'Uploads are limited to 50 MiB.')
-        owner = self.owner_for(request, response)
+        owner = self.owner_for(request)
         key = uuid4().hex
         directory = self.root / key
         directory.mkdir()
@@ -240,25 +240,25 @@ class OmrJobs:
 
     def original(self, key: str, request: Request):
         with self.database() as db:
-            job = self.find_job(db, key, self.owner_for(request, None))
+            job = self.find_job(db, key, self.owner_for(request))
         return FileResponse(self.root / key / 'source', media_type='application/octet-stream',
                             filename=job['filename'], headers={'X-Content-Type-Options': 'nosniff'})
 
     def image(self, key: str, number: int, request: Request):
         with self.database() as db:
-            self.find_page(db, key, number, self.owner_for(request, None))
+            self.find_page(db, key, number, self.owner_for(request))
         return FileResponse(self.root / key / f'page-{number}.png', media_type='image/png')
 
     def page(self, key: str, number: int, request: Request):
         with self.database() as db:
-            return page_details(self.find_page(db, key, number, self.owner_for(request, None)))
+            return page_details(self.find_page(db, key, number, self.owner_for(request)))
 
     def save(self, key: str, number: int, correction: PageCorrection, request: Request):
         try:
             text = self.validate_score(correction.text)
         except ValidationError as exc:
             raise HTTPException(422, exc.errors()[0]['msg']) from exc
-        owner = self.owner_for(request, None)
+        owner = self.owner_for(request)
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
             page = self.find_page(db, key, number, owner)
@@ -272,7 +272,7 @@ class OmrJobs:
             return page_details(self.find_page(db, key, number, owner))
 
     def retry(self, key: str, request: Request):
-        owner = self.owner_for(request, None)
+        owner = self.owner_for(request)
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
             job = self.find_job(db, key, owner)
@@ -284,7 +284,7 @@ class OmrJobs:
         return self.job_details(key, owner)
 
     def export(self, key: str, metadata: ExportScore, request: Request):
-        owner = self.owner_for(request, None)
+        owner = self.owner_for(request)
         # Serialize repeated exports without locking the database during Verovio preparation.
         with self.database() as db:
             self.find_job(db, key, owner)

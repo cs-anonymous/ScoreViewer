@@ -1,27 +1,8 @@
 import { computed, ref, shallowRef } from 'vue'
 
-function stored(key, fallback = {}) {
-  try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback
-  } catch {
-    return fallback
-  }
-}
-
-function guestPreferences() {
-  const saved = stored('scoreviewer-guest-settings', null)
-  if (saved) return saved
-  const { rate, ...reader } = stored('scoreviewer-preferences')
-  return {
-    global: { rate },
-    reader,
-    melody: { ...stored('scoreviewer-melody-view'), layout: localStorage.getItem('scoreviewer-melody-layout') },
-  }
-}
-
 export function useAccount() {
   const account = shallowRef(null)
-  const pageSettings = ref(guestPreferences())
+  const pageSettings = ref({})
   const globalSettings = computed(() => {
     const rate = pageSettings.value.global?.rate
     return { rate: Number.isFinite(rate) && rate >= .5 && rate <= 2 ? rate : 1 }
@@ -59,7 +40,7 @@ export function useAccount() {
   function applyAccount(snapshot) {
     account.value = snapshot.user
     if (fontInfo.value?.revision !== snapshot.soundFont?.revision) fontInfo.value = snapshot.soundFont
-    pageSettings.value = account.value ? snapshot.settings : guestPreferences()
+    pageSettings.value = snapshot.settings
   }
 
   async function refreshAccount() {
@@ -72,12 +53,9 @@ export function useAccount() {
   }
 
   async function saveSettings(section, settings) {
-    pageSettings.value = { ...pageSettings.value, [section]: settings }
     const owner = account.value?.id
-    if (!owner) {
-      localStorage.setItem('scoreviewer-guest-settings', JSON.stringify(pageSettings.value))
-      return
-    }
+    if (!owner) throw new Error('Sign in again to save your settings.')
+    pageSettings.value = { ...pageSettings.value, [section]: { ...pageSettings.value[section], ...settings } }
     const saved = settingsQueue.then(() =>
       account.value?.id === owner ? accountRequest('/settings/' + section, 'PATCH', settings) : null)
     settingsQueue = saved.catch(() => {})

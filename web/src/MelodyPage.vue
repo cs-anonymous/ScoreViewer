@@ -1,11 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { X } from '@lucide/vue'
 import { createMelodyScene } from './melodyScene.js'
-import {
-  CAMERA_ELEVATION, CAMERA_FIELD_OF_VIEW, CAMERA_PRESETS, DEFAULT_CAMERA_VIEW,
-  LIGHT_BRIGHTNESS, LIGHT_TEMPERATURE, SCORE_TILT,
-} from './melodyView.js'
+import { cameraView } from './melodyView.js'
 
 const props = defineProps({
   text: { type: String, default: '' },
@@ -16,47 +12,21 @@ const props = defineProps({
   timeline: Object,
   recordingSelected: Boolean,
 })
-const emit = defineEmits(['settings', 'page'])
+const emit = defineEmits(['page'])
 
 const editor = ref(null)
 const stage = ref(null)
-const settingsDialog = ref(null)
 const renderProblem = ref('')
 const sceneProblem = ref('')
 const loading = ref(false)
-const viewControls = [
-  { key: 'elevation', label: 'View angle', range: CAMERA_ELEVATION, unit: '°', step: 1 },
-  { key: 'fieldOfView', label: 'Field of view', range: CAMERA_FIELD_OF_VIEW, unit: '°', step: 1 },
-  { key: 'scoreTilt', label: 'Score tilt', range: SCORE_TILT, unit: '°', step: 1 },
-  { key: 'lightBrightness', label: 'Brightness', range: LIGHT_BRIGHTNESS, unit: '%', step: 1 },
-  { key: 'lightTemperature', label: 'Color temperature', range: LIGHT_TEMPERATURE, unit: ' K', step: 100 },
-]
 const layout = computed(() => props.settings.layout === 'line' ? 'line' : 'pages')
-const view = computed(() => {
-  const result = { ...DEFAULT_CAMERA_VIEW }
-  for (const { key, range } of viewControls) {
-    const value = props.settings[key]
-    if (Number.isFinite(value)) result[key] = Math.min(range.max, Math.max(range.min, value))
-  }
-  if (props.settings.backgroundLight === 'overhead') result.backgroundLight = 'overhead'
-  return result
-})
+const view = computed(() => cameraView(props.settings))
 
 let scene
 let engraving
 let engravingVersion = 0
 let viewerReady = false
 let viewerTimer
-
-function updateSettings(options) {
-  emit('settings', { ...props.settings, ...view.value, layout: layout.value, ...options })
-}
-
-function openSettings() {
-  if (settingsDialog.value && !settingsDialog.value.open) settingsDialog.value.showModal()
-}
-
-defineExpose({ openSettings })
 
 function viewer() {
   return editor.value?.contentWindow?.ScoreViewer
@@ -163,37 +133,6 @@ onBeforeUnmount(() => {
       <p v-else role="status">Engraving score…</p>
     </div>
 
-    <dialog ref="settingsDialog" class="melody-settings" aria-labelledby="melody-settings-title">
-      <header class="recordings-heading">
-        <h2 id="melody-settings-title">Melody settings</h2>
-        <button class="icon-button" type="button" aria-label="Close Melody settings" @click="settingsDialog.close()"><X :size="18" /></button>
-      </header>
-      <div class="melody-options" role="group" aria-label="Score layout">
-        <button type="button" :aria-pressed="layout === 'pages'" @click="updateSettings({ layout: 'pages' })">Original pages</button>
-        <button type="button" :aria-pressed="layout === 'line'" @click="updateSettings({ layout: 'line' })">Single line</button>
-      </div>
-      <div class="melody-options" role="group" aria-label="Camera presets">
-        <button v-for="preset in CAMERA_PRESETS" :key="preset.label" type="button"
-          :aria-pressed="Object.entries(preset.view).every(([key, value]) => view[key] === value)"
-          @click="updateSettings(preset.view)">{{ preset.label }}</button>
-      </div>
-      <div v-for="{ key, label, range, unit, step } in viewControls" :key="key" class="melody-setting">
-        <label :for="'melody-' + key">{{ label }}</label>
-        <output :for="'melody-' + key">{{ view[key] }}{{ unit }}</output>
-        <input :id="'melody-' + key" type="range" :min="range.min" :max="range.max" :step="step" :value="view[key]"
-          @input="updateSettings({ [key]: $event.target.valueAsNumber })" />
-      </div>
-      <label class="melody-light">
-        Background light
-        <select :value="view.backgroundLight" @change="updateSettings({ backgroundLight: $event.target.value })">
-          <option value="overhead">Overhead directional light</option>
-          <option value="camera">Focus point light</option>
-        </select>
-      </label>
-      <footer class="melody-settings-footer">
-        <button class="text-button" type="button" @click="updateSettings(DEFAULT_CAMERA_VIEW)">Reset view</button>
-      </footer>
-    </dialog>
   </div>
 </template>
 
@@ -202,16 +141,5 @@ onBeforeUnmount(() => {
 .melody-stage { position: absolute; z-index: -1; inset: 0; }
 .melody-stage :deep(canvas) { display: block; width: 100%; height: 100%; }
 .melody-page .melody-engine { position: absolute; overflow: hidden; width: 1024px; height: 740px; top: 0; left: 0; border: 0; visibility: hidden; pointer-events: none; }
-.melody-settings { width: min(23rem, calc(100% - 1.6rem)); max-height: calc(100dvh - 2rem); overflow: auto; padding: .8rem 1rem; }
-.melody-settings h2 { font-size: 1rem; }
-.melody-options { display: flex; gap: .18rem; margin: .45rem 0 .62rem; padding: .15rem; background: #eff3f8; border-radius: 8px; }
-.melody-options button { flex: 1; padding: .45rem .25rem; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: .8rem; white-space: nowrap; }
-.melody-options button[aria-pressed=true] { color: var(--brand); background: #fff; box-shadow: 0 1px 4px #122b4a25; }
-.melody-setting { display: grid; grid-template-columns: 1fr auto; gap: .18rem .45rem; margin-block: .55rem; font-size: .82rem; }
-.melody-setting input { grid-column: 1 / -1; width: 100%; margin: 0; padding: 0; border: 0; background: transparent; }
-.melody-setting output { color: var(--muted); font-variant-numeric: tabular-nums; }
-.melody-light { display: grid; gap: .3rem; margin-top: .65rem; font-size: .82rem; }
-.melody-light select { width: 100%; padding: .32rem; color: inherit; background: #fff; border: 1px solid var(--line); border-radius: 6px; }
-.melody-settings-footer { margin-top: .45rem; }
 .melody-status { position: absolute; top: 46%; left: 50%; transform: translate(-50%, -50%); text-align: center; width: min(88%, 30rem); color: #ded9d3; }
 </style>

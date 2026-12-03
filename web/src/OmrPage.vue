@@ -2,18 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, CodeXml, Download,
-  FileMusic, Image, Music2, RotateCcw, UploadCloud, X, ZoomIn,
+  FileMusic, Image, Music2, RotateCcw, UploadCloud, ZoomIn,
 } from '@lucide/vue'
+import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
 
 const props = defineProps({ taskId: String, settings: Object })
-const emit = defineEmits(['navigate', 'open-score', 'settings'])
+const emit = defineEmits(['navigate', 'open-score'])
 
 const statuses = { queued: 'Queued', running: 'Recognizing', ready: 'Recognized', failed: 'Needs attention' }
-const historyOptions = [
-  { id: 'all', label: 'All conversions' },
-  { id: 'pending', label: 'Awaiting export' },
-  { id: 'exported', label: 'Exported to Library' },
-]
 const blankPage = '**kern\t**kern\n*clefF4\t*clefG2\n=1\t=1\n1r\t1r\n==\t==\n*-\t*-\n'
 const knownTypes = '.pdf,.png,.jpg,.jpeg,.webp'
 const tasks = ref([])
@@ -41,7 +37,6 @@ const exportProblem = ref('')
 const picker = ref(null)
 const editor = ref(null)
 const exportDialog = ref(null)
-const settingsDialog = ref(null)
 const metadata = ref({ title: '', composer: '', style: '' })
 
 let pollTimer
@@ -96,15 +91,7 @@ function canLeave() {
   return !dirty.value || window.confirm('Leave this OMR page and discard unsaved changes?')
 }
 
-function openSettings() {
-  settingsDialog.value?.showModal()
-}
-
-defineExpose({ canLeave, openSettings })
-
-function updateSettings(change) {
-  emit('settings', { viewerMode: defaultViewerMode.value, historyFilter: historyFilter.value, ...change })
-}
+defineExpose({ canLeave })
 
 function beforeUnload(event) {
   syncSource()
@@ -583,25 +570,6 @@ onBeforeUnmount(() => {
     </template>
   </main>
 
-  <dialog ref="settingsDialog" aria-labelledby="omr-settings-heading">
-    <header class="recordings-heading">
-      <h2 id="omr-settings-heading">OMR settings</h2>
-      <button type="button" class="icon-button" aria-label="Close OMR settings" @click="settingsDialog.close()"><X :size="18" /></button>
-    </header>
-    <label class="setting-row">
-      <span>Default review view</span>
-      <select :value="defaultViewerMode" @change="updateSettings({ viewerMode: $event.target.value })">
-        <option value="score">Score</option>
-        <option value="source">Kern</option>
-      </select>
-    </label>
-    <label class="setting-row">
-      <span>Show in conversion history</span>
-      <select :value="historyFilter" @change="updateSettings({ historyFilter: $event.target.value })">
-        <option v-for="item in historyOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
-      </select>
-    </label>
-  </dialog>
 </template>
 
 <style scoped>

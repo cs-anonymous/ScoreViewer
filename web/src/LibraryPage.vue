@@ -1,7 +1,8 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { BookOpen, CircleX, FilePlus, FolderTree, Search, Tag, X } from '@lucide/vue'
+import { BookOpen, CircleX, FilePlus, FolderTree, Search, Tag } from '@lucide/vue'
 import ScoreTree from './ScoreTree.vue'
+import { LIBRARY_COLLECTIONS as collections } from './panelSettings.js'
 
 const props = defineProps({
   scores: { type: Array, required: true },
@@ -9,20 +10,14 @@ const props = defineProps({
   loading: Boolean,
   settings: Object,
 })
-const emit = defineEmits(['open', 'import', 'settings'])
+defineEmits(['open', 'import'])
 
-const collections = [
-  { id: 'full', name: 'Full scores', description: 'Standard Humdrum with notation and layout' },
-  { id: 'compact', name: 'Compact scores', description: 'Transcoda transcriptions' },
-  { id: 'my', name: 'My scores', description: 'Imported scores and saved copies' },
-]
 const defaultCollection = computed(() => collections.find(item => item.id === props.settings?.collection)?.id ?? 'full')
 const expandFolders = computed(() => props.settings?.expandFolders === true)
 const collection = ref(defaultCollection.value)
 const query = ref('')
 const tags = ref([])
 const expanded = ref(new Set())
-const settingsDialog = ref(null)
 const name = computed(() => collections.find(item => item.id === collection.value).name)
 const counts = computed(() => {
   const result = { full: 0, compact: 0, my: 0 }
@@ -77,16 +72,6 @@ const tree = computed(() => {
 })
 const opened = computed(() => new Set(props.tabs.map(tab => tab.id)))
 const filtering = computed(() => Boolean(query.value.trim() || tags.value.length))
-
-function openSettings() {
-  settingsDialog.value?.showModal()
-}
-
-defineExpose({ openSettings })
-
-function updateSettings(change) {
-  emit('settings', { collection: defaultCollection.value, expandFolders: expandFolders.value, ...change })
-}
 
 watch(filtered, () => {
   if (filtering.value && filtered.value.length <= 250) expanded.value = new Set(folderIds.value)
@@ -147,24 +132,5 @@ function toggleTag(key) {
       </section>
     </div>
 
-    <dialog ref="settingsDialog" aria-labelledby="library-settings-heading">
-      <header class="recordings-heading">
-        <h2 id="library-settings-heading">Library settings</h2>
-        <button type="button" class="icon-button" aria-label="Close Library settings" @click="settingsDialog.close()"><X :size="18" /></button>
-      </header>
-      <label class="setting-row">
-        <span>Default collection</span>
-        <select :value="defaultCollection" @change="updateSettings({ collection: $event.target.value })">
-          <option v-for="item in collections" :key="item.id" :value="item.id">{{ item.name }}</option>
-        </select>
-      </label>
-      <label class="setting-row">
-        <span>Folders on opening a collection</span>
-        <select :value="expandFolders ? 'expanded' : 'collapsed'" @change="updateSettings({ expandFolders: $event.target.value === 'expanded' })">
-          <option value="collapsed">Collapsed</option>
-          <option value="expanded">Expanded</option>
-        </select>
-      </label>
-    </dialog>
   </main>
 </template>

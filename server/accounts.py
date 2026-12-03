@@ -20,7 +20,6 @@ from pydantic import BaseModel, StringConstraints
 
 
 SESSION_COOKIE = 'scoreviewer_session'
-GUEST_COOKIE = 'scoreviewer_guest'
 SESSION_SECONDS = 30 * 24 * 60 * 60
 MAX_SOUNDFONT_BYTES = 256 * 1024 * 1024
 SECTIONS = ('global', 'reader', 'melody', 'library', 'omr')
@@ -38,7 +37,6 @@ class Login(BaseModel):
 
 class Registration(Login):
     password: Annotated[str, StringConstraints(min_length=8, max_length=128)]
-    displayName: DisplayName = ''
 
 
 class Profile(BaseModel):
@@ -121,21 +119,13 @@ class Accounts:
     def require(self, request: Request):
         row = self.current(request)
         if row is None:
-            raise HTTPException(401, 'Sign in to manage your account.')
+            raise HTTPException(401, 'Sign in to use ScoreViewer.')
         return row
 
-    def owner(self, request: Request, response: Response | None = None) -> str | None:
-        row = self.current(request)
-        if row is not None:
-            return row['id']
-        guest = request.cookies.get(GUEST_COOKIE, '')
-        if TOKEN_PATTERN.fullmatch(guest):
-            return 'guest-' + token_hash(guest)
-        if response is not None:
-            guest = secrets.token_hex(32)
-            set_cookie(request, response, GUEST_COOKIE, guest)
-            return 'guest-' + token_hash(guest)
-        return None
+    def owner(self, request: Request) -> str:
+        if not hasattr(request.state, 'account_id'):
+            request.state.account_id = self.require(request)['id']
+        return request.state.account_id
 
     @staticmethod
     def snapshot(row) -> dict:
@@ -147,11 +137,8 @@ class Accounts:
             'soundFont': json.loads(row['soundfont']) if row is not None and row['soundfont'] else None,
         }
 
-    def session(self, request: Request, response: Response) -> dict:
-        row = self.current(request)
-        if row is None and not TOKEN_PATTERN.fullmatch(request.cookies.get(GUEST_COOKIE, '')):
-            set_cookie(request, response, GUEST_COOKIE, secrets.token_hex(32))
-        return self.snapshot(row)
+    def session(self, request: Request) -> dict:
+        return self.snapshot(self.current(request))
 
     def start_session(self, db, request: Request, response: Response, account_id: str) -> dict:
         now = int(time.time())
@@ -167,7 +154,7 @@ class Accounts:
         with self.database() as db:
             try:
                 db.execute('INSERT INTO accounts (id, username, display_name, salt, password) VALUES (?, ?, ?, ?, ?)',
-                           (account_id, registration.username, registration.displayName, salt, digest))
+                           (account_id, registration.username, registration.username, salt, digest))
             except sqlite3.IntegrityError as exc:
                 raise HTTPException(409, 'This username is already in use.') from exc
             return self.start_session(db, request, response, account_id)

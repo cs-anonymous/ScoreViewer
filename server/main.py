@@ -10,13 +10,14 @@ from pathlib import Path
 from typing import Annotated, Iterable, Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from filelock import FileLock
 from pydantic import BaseModel, StringConstraints, field_validator
+from starlette.concurrency import run_in_threadpool
 
 from .accounts import Accounts
 from .omr import OmrJobs
@@ -36,6 +37,13 @@ WEB = ROOT / 'web' / 'dist'
 VHV = ROOT / 'build' / 'vhv'
 SCORE_EXTENSIONS = {'.krn', '.kern', '.hum'}
 MAX_SCORE_BYTES = 4 * 1024 * 1024
+PUBLIC_API_ROUTES = {
+    ('GET', '/api/health'),
+    ('GET', '/api/account'),
+    ('POST', '/api/account/register'),
+    ('POST', '/api/account/login'),
+    ('POST', '/api/account/logout'),
+}
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, max_length=250)]
@@ -149,8 +157,8 @@ def library_scores(path: Path, prefix: str, collection: Collection | None):
         yield Score(prefix + identity, file.stem, composer, style, False, file, collection, relative.parts[:-1], sources)
 
 
-def managed_score(key: str, owner: str | None) -> Score:
-    if not owner or not re.fullmatch(r'[0-9a-f]{32}', key):
+def managed_score(key: str, owner: str) -> Score:
+    if not re.fullmatch(r'[0-9a-f]{32}', key):
         raise HTTPException(404, 'Score not found.')
     directory = MANAGED / key
     try:
@@ -173,7 +181,7 @@ def read_only_scores():
         yield from library_scores(COMPACT, 'compact-', 'compact')
 
 
-def find_score(key: str, owner: str | None) -> Score:
+def find_score(key: str, owner: str) -> Score:
     if key.startswith(('sample-', 'library-', 'compact-')):
         for score in read_only_scores():
             if score.id == key:
@@ -210,8 +218,23 @@ app.include_router(omr.router)
 
 @app.middleware('http')
 async def account_api_requests(request: Request, call_next):
-    if not request.url.path.startswith('/api/'):
+    path = request.url.path
+    if path in {'/vhv', '/vhv/'} or (path.startswith('/vhv/') and path.endswith('.html')):
+        try:
+            await run_in_threadpool(accounts.require, request)
+        except HTTPException:
+            return RedirectResponse('/', status_code=303, headers={'Cache-Control': 'private, no-store'})
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    if not path.startswith('/api/'):
         return await call_next(request)
+    if (request.method, path.rstrip('/')) not in PUBLIC_API_ROUTES:
+        try:
+            await run_in_threadpool(accounts.owner, request)
+        except HTTPException as error:
+            return JSONResponse({'detail': error.detail}, status_code=error.status_code,
+                                headers={'Cache-Control': 'private, no-store'})
     if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
         origin = request.headers.get('origin')
         if origin and origin != f'{request.url.scheme}://{request.url.netloc}':
@@ -238,7 +261,7 @@ def health():
 def list_scores(request: Request):
     scores = list(read_only_scores())
     owner = accounts.owner(request)
-    if owner and MANAGED.is_dir():
+    if MANAGED.is_dir():
         for path in MANAGED.iterdir():
             if path.is_dir() and re.fullmatch(r'[0-9a-f]{32}', path.name):
                 try:
@@ -282,13 +305,13 @@ def declared_sources(text: str) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(set(candidates) & verified))
 
 
-def score_recordings(key: str, owner: str | None):
+def score_recordings(key: str, owner: str):
     score = find_score(key, owner)
     sources = score.sources or declared_sources(score.detail()['text'])
     return recordings_for(sources)
 
 
-def find_recording(key: str, recording_id: str, owner: str | None):
+def find_recording(key: str, recording_id: str, owner: str):
     for recording in score_recordings(key, owner):
         if recording.id == recording_id:
             return recording
@@ -321,8 +344,8 @@ def performance_alignment(key: str, recording_id: str, request: Request):
 
 
 @app.post('/api/scores', status_code=201)
-def create_score(score: NewScore, request: Request, response: Response):
-    return write_managed_score(uuid4().hex, score, accounts.owner(request, response))
+def create_score(score: NewScore, request: Request):
+    return write_managed_score(uuid4().hex, score, accounts.owner(request))
 
 
 def write_managed_score(key: str, score: NewScore, owner: str):
@@ -372,9 +395,11 @@ else:
         raise HTTPException(503, 'Build VHV before opening the editor.')
 
 @app.get('/library', include_in_schema=False)
+@app.get('/account', include_in_schema=False)
 @app.get('/settings', include_in_schema=False)
 @app.get('/omr', include_in_schema=False)
 @app.get('/melody', include_in_schema=False)
+@app.get('/reader', include_in_schema=False)
 @app.get('/', include_in_schema=False)
 def web_app():
     index = WEB / 'index.html'

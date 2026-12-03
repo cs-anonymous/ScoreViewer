@@ -45,9 +45,9 @@ The player starts with Score MIDI and uses the Reader's SoundFont and playback s
 
 ## Accounts
 
-Use the account icon to register or sign in with a username and password. Set a display name, default speed, and SoundFont there. Reader, Melody, Library, and OMR each save their settings through their own dialog. Personal scores and OMR tasks belong to the signed-in account. Guest scores and jobs belong to the browser's guest session. The built-in catalogue is shared.
+Register or sign in on the public home page with a username and password. Registration starts with your username as your display name. Open the account page from the account icon to edit your display name, set the default playback speed and SoundFont, and configure Reader, Melody, Library, and OMR. Each workspace also provides its own settings from the gear icon in the upper right. Settings, personal scores, and OMR tasks belong to the signed-in account. The built-in catalogue is shared.
 
-If this installation contains personal scores or OMR tasks created before accounts were added, create the destination account and run `python -m server.claim_legacy USERNAME` from the project directory to assign those records.
+If this installation contains personal scores or OMR tasks created before accounts were added, create the destination account and run `python -m server.claim_legacy USERNAME` from the project directory to assign those records. To assign data saved in a former guest session, add `--guest-owner` with the matching `guest-…` owner value from the score metadata or OMR database.
 
 ## OMR
 
