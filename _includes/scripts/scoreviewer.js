@@ -170,6 +170,7 @@ function connectScoreViewer() {
     },
     getText: scoreViewerSourceText,
     getSourceText: () => EDITOR.getValue(),
+    normalizeSource: normalizeScoreViewerSource,
     formatSource: ScoreViewerTranscoda.compactNotation,
     formatSourceForEditor: text => scoreViewerOptions.compactSource ? ScoreViewerTranscoda.compactNotation(text) : text,
     showReview: showScoreReview,

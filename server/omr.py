@@ -18,12 +18,13 @@ from uuid import uuid4
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from filelock import FileLock, Timeout
-from pydantic import BaseModel, StringConstraints, ValidationError
+from pydantic import BaseModel, Field, PositiveInt, StringConstraints, ValidationError
 
 from .omr_assistant import available
 from .omr_chat import ChatRequest, ChatStore, Context, OmrChat, ReviewDecision, domain_key
 from .omr_engine import recognize_pages, stage_source
 from .omr_kern import combine_pages
+from .omr_review import ProjectReviews, ReviewPrompt
 
 
 LOG = logging.getLogger(__name__)
@@ -45,6 +46,16 @@ class ExportScore(BaseModel):
     title: TITLE
     composer: LABEL = ''
     style: LABEL = ''
+    start_page: PositiveInt | None = None
+    end_page: PositiveInt | None = None
+
+
+class DraftPage(PageCorrection):
+    number: PositiveInt
+
+
+class ProjectDrafts(BaseModel):
+    pages: list[DraftPage] = Field(min_length=1, max_length=100)
 
 
 def expand_pages(pages: list[str]) -> list[str]:
@@ -91,6 +102,7 @@ class OmrJobs:
         self.wake = threading.Event()
         self.stop = threading.Event()
         self.chat = OmrChat(ChatStore(self.database), self.prepare_chat_kern, self.validate_chat_kern, self.root)
+        self.reviews = ProjectReviews(self, page_details)
         self.router = APIRouter(prefix='/api/omr', tags=['omr'])
         routes = [
             ('', self.list_jobs, 'GET'), ('', self.upload, 'POST'),
@@ -100,6 +112,12 @@ class OmrJobs:
             ('/{key}/pages/{number}/chat', self.chat_page, 'POST'),
             ('/{key}/pages/{number}/chat', self.chat_state, 'GET'),
             ('/{key}/pages/{number}/chat/suggestion', self.chat_decision, 'POST'),
+            ('/{key}/pages/{number}/assist', self.expired_assistant, 'POST'),
+            ('/{key}/review', self.start_review, 'POST'),
+            ('/{key}/review/retry', self.retry_review, 'POST'),
+            ('/{key}/review/discard', self.discard_review, 'POST'),
+            ('/{key}/review/apply', self.apply_review, 'POST'),
+            ('/{key}/drafts', self.save_drafts, 'PUT'),
             ('/{key}/retry', self.retry, 'POST'), ('/{key}/export', self.export, 'POST'),
         ]
         for path, endpoint, method in routes:
@@ -150,6 +168,8 @@ class OmrJobs:
             db.execute('CREATE INDEX IF NOT EXISTS jobs_owner ON jobs (owner, created_at)')
         with self.database() as db:
             self.chat.store.prepare(db)
+        with self.database() as db:
+            self.reviews.prepare(db)
 
     def start(self):
         self.prepare_database()
@@ -209,7 +229,15 @@ class OmrJobs:
         with self.database() as db:
             job = self.find_job(db, key, owner)
             pages = self.page_list(db, key)
+            header = {}
+            for row in db.execute('SELECT COALESCE(draft, generated) AS text FROM pages WHERE job=? AND status=\'ready\' ORDER BY number', (key,)):
+                for label, value in re.findall(r'^!!!(OTL|COM):[ \t]*(.+)$', row['text'] or '', re.MULTILINE):
+                    header.setdefault(label, value.strip()[:250])
+                if len(header) == 2:
+                    break
             return {**self.summary(job, pages), 'assistant_available': available(),
+                    'score_title': header.get('OTL'), 'score_composer': header.get('COM'),
+                    'project_review': self.reviews.summary(db, key),
                     'chatkit_domain_key': domain_key(), 'pages': [
                 {**dict(page), 'reviewed': bool(page['reviewed']), 'has_text': bool(page['has_text'])}
                 for page in pages
@@ -260,9 +288,10 @@ class OmrJobs:
 
     def page(self, key: str, number: int, request: Request):
         with self.database() as db:
-            return page_details(self.find_page(db, key, number, self.owner_for(request)))
+            return {**page_details(self.find_page(db, key, number, self.owner_for(request))),
+                    'project_suggestion': self.reviews.suggestion(db, key, number)}
 
-    def chat_context(self, key: str, number: int, request: Request, kern=None, automatic=False):
+    def chat_context(self, key: str, number: int, request: Request, kern=None, automatic=False, whole_project=False):
         owner = self.owner_for(request)
         with self.database() as db:
             page = self.find_page(db, key, number, owner)
@@ -270,10 +299,11 @@ class OmrJobs:
                 raise HTTPException(409, 'Wait until this page finishes conversion.')
         if not available():
             raise HTTPException(503, 'The OMR assistant has no vision model configured.')
-        return Context(owner, key, number, kern, self.root / key / f'page-{number}.png', automatic)
+        start = (lambda prompt: self.reviews.start(key, owner, prompt)) if whole_project else None
+        return Context(owner, key, number, kern, self.root / key / f'page-{number}.png', automatic, start)
 
     async def chat_page(self, key: str, number: int, conversation: ChatRequest, request: Request):
-        context = self.chat_context(key, number, request, conversation.kern, conversation.automatic)
+        context = self.chat_context(key, number, request, conversation.kern, conversation.automatic, conversation.project_review)
         return await self.chat.handle(conversation, context)
 
     def chat_state(self, key: str, number: int, request: Request):
@@ -281,11 +311,49 @@ class OmrJobs:
             with self.database() as db:
                 self.find_page(db, key, number, self.owner_for(request))
             return {'available': False}
-        return {'available': True, 'domain_key': domain_key(), **self.chat.state(self.chat_context(key, number, request))}
+        context = self.chat_context(key, number, request)
+        state = self.chat.state(context)
+        messages = self.chat.store.transcript(state['thread'], context)
+        with self.database() as db:
+            review = self.reviews.summary(db, key)
+        if review:
+            existing = {entry['text'] for entry in messages}
+            if review['prompt'] not in existing:
+                messages.append({'id': 'review-prompt', 'role': 'user', 'text': review['prompt']})
+            for page in review['pages']:
+                text = f"Page {page['number']} · {page['message']}"
+                if page['message'] and text not in existing:
+                    messages.append({'id': f"review-page-{page['number']}", 'role': 'assistant', 'text': text})
+        return {'available': True, **state, 'messages': messages}
 
     def chat_decision(self, key: str, number: int, decision: ReviewDecision, request: Request):
         self.chat.store.clear_suggestion(self.chat_context(key, number, request), decision.id)
         return Response(status_code=204)
+
+    def expired_assistant(self, key: str, number: int, request: Request):
+        with self.database() as db:
+            self.find_page(db, key, number, self.owner_for(request))
+        raise HTTPException(409, 'Refresh this tab to use the current OMR assistant.')
+
+    def start_review(self, key: str, review: ReviewPrompt, request: Request):
+        owner = self.owner_for(request)
+        self.reviews.start(key, owner, review.prompt)
+        return self.job_details(key, owner)
+
+    def retry_review(self, key: str, request: Request):
+        owner = self.owner_for(request)
+        self.reviews.retry(key, owner)
+        return self.job_details(key, owner)
+
+    def discard_review(self, key: str, request: Request):
+        owner = self.owner_for(request)
+        self.reviews.discard(key, owner)
+        return self.job_details(key, owner)
+
+    def apply_review(self, key: str, request: Request):
+        owner = self.owner_for(request)
+        self.reviews.apply(key, owner)
+        return self.job_details(key, owner)
 
     def prepare_chat_kern(self, kern):
         try:
@@ -317,6 +385,28 @@ class OmrJobs:
             self.update_job_status(db, key)
             return page_details(self.find_page(db, key, number, owner))
 
+    def save_drafts(self, key: str, drafts: ProjectDrafts, request: Request):
+        owner = self.owner_for(request)
+        if len({draft.number for draft in drafts.pages}) != len(drafts.pages):
+            raise HTTPException(422, 'Send one draft per page.')
+        prepared = []
+        for draft in drafts.pages:
+            try:
+                prepared.append((draft, self.validate_score(draft.text)))
+            except ValidationError as exc:
+                raise HTTPException(422, f"Page {draft.number}. {exc.errors()[0]['msg']}") from exc
+        with self.database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.find_job(db, key, owner)
+            for draft, text in prepared:
+                page = self.find_page(db, key, draft.number, owner)
+                if page['status'] not in ('ready', 'failed') or page_details(page)['revision'] != draft.revision:
+                    raise HTTPException(409, f'Page {draft.number} changed on the server. Your drafts are still open.')
+                db.execute("UPDATE pages SET draft=?, reviewed=?, status='ready', error=NULL WHERE job=? AND number=?",
+                           (text, draft.reviewed, key, draft.number))
+            self.update_job_status(db, key)
+            return {'pages': {draft.number: page_details(self.find_page(db, key, draft.number, owner)) for draft, _ in prepared}}
+
     def retry(self, key: str, request: Request):
         owner = self.owner_for(request)
         with self.database() as db:
@@ -337,8 +427,12 @@ class OmrJobs:
         with FileLock(self.root / key / 'export.lock'):
             with self.database() as db:
                 pages = db.execute('SELECT * FROM pages WHERE job = ? ORDER BY number', (key,)).fetchall()
-            if not pages or any(page['status'] != 'ready' for page in pages):
-                raise HTTPException(409, 'Every page needs a recognition result or a saved correction before export.')
+            start, end = metadata.start_page or 1, metadata.end_page or len(pages)
+            if not 1 <= start <= end <= len(pages):
+                raise HTTPException(422, 'Choose a page range within the project.')
+            pages = pages[start - 1:end]
+            if any(page['status'] != 'ready' for page in pages):
+                raise HTTPException(409, 'Every selected page needs a recognition result or a saved correction before export.')
             texts = [page['draft'] if page['draft'] is not None else page['generated'] for page in pages]
             try:
                 if not all(page_details(page)['standard'] for page in pages):
@@ -347,8 +441,8 @@ class OmrJobs:
                 self.validate_score(combined)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
-            labels = metadata.model_dump()
-            snapshot = hashlib.sha256(json.dumps([key, labels, combined]).encode()).hexdigest()[:32]
+            labels = metadata.model_dump(exclude={'start_page', 'end_page'})
+            snapshot = hashlib.sha256(json.dumps([key, start, end, labels, combined]).encode()).hexdigest()[:32]
             score = self.export_score(snapshot, labels, combined, owner)
             with self.database() as db:
                 db.execute('UPDATE jobs SET library_id = ?, title = ?, composer = ?, style = ? WHERE id = ?',
@@ -369,7 +463,7 @@ class OmrJobs:
             self.wake.clear()
             try:
                 with lock:
-                    if not self.stop.is_set() and self.process_next():
+                    if not self.stop.is_set() and (self.process_next() or self.reviews.process_next()):
                         continue
             except Timeout:
                 pass

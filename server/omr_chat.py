@@ -3,6 +3,7 @@
 import json
 import hashlib
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,7 +22,7 @@ from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from .omr_assistant import AssistantMessage, AssistantRequest, KernText, proofread
+from .omr_assistant import AssistantMessage, AssistantRequest, ChatText, KernText, proofread
 
 
 ITEM = TypeAdapter(ThreadItem)
@@ -36,6 +37,11 @@ class ChatRequest(BaseModel):
     kern: KernText | None = None
     event: dict | None = None
     automatic: bool = False
+    project_review: bool = False
+
+
+class ChatPrompt(BaseModel):
+    question: ChatText
 
 
 class ReviewDecision(BaseModel):
@@ -50,6 +56,7 @@ class Context:
     kern: str | None
     image: Path | None = None
     automatic: bool = False
+    start_project_review: Callable[[str], object] | None = None
 
     @property
     def scope(self) -> tuple[str, str, int]:
@@ -158,6 +165,28 @@ class ChatStore(Store[Context]):
     async def load_thread(self, thread_id, context):
         with self.database() as db:
             return ThreadMetadata.model_validate_json(self.thread(db, thread_id, context)['metadata'])
+
+    def transcript(self, thread_id, context):
+        with self.database() as db:
+            self.thread(db, thread_id, context)
+            rows = db.execute('SELECT item FROM omr_chat_items WHERE thread=? ORDER BY position', (thread_id,)).fetchall()
+        messages = []
+        for row in rows:
+            item = ITEM.validate_json(row['item'])
+            if isinstance(item, UserMessageItem):
+                text = '\n'.join(part.text for part in item.content if isinstance(part, UserMessageTextContent))
+                messages.append({'id': item.id, 'role': 'user', 'text': text})
+            elif isinstance(item, AssistantMessageItem):
+                messages.append({'id': item.id, 'role': 'assistant', 'text': '\n'.join(part.text for part in item.content)})
+        return messages
+
+    def record_project_result(self, db, thread, run_id, number, message):
+        item = AssistantMessageItem(id=f'msg_{run_id}_{number}', thread_id=thread.id, created_at=datetime.now(timezone.utc),
+                                    content=[AssistantMessageContent(text=f'Page {number} · {message}')])
+        db.execute("""
+            INSERT INTO omr_chat_items (thread, id, item) VALUES (?,?,?)
+            ON CONFLICT(thread, id) DO UPDATE SET item=excluded.item
+        """, (thread.id, item.id, item.model_dump_json()))
 
     async def save_thread(self, thread, context):
         with self.database() as db:
@@ -309,10 +338,28 @@ class OmrChat(ChatKitServer[Context]):
         return StreamingResponse(stream(), media_type='text/event-stream', headers={'X-Accel-Buffering': 'no'})
 
     async def respond(self, thread, input_user_message, context):
-        if not input_user_message or not context.kern:
+        if not input_user_message:
             yield ErrorEvent(message='Open a page with editable Kern to start.')
             return
         question = '\n'.join(part.text for part in input_user_message.content if isinstance(part, UserMessageTextContent))
+        if context.start_project_review:
+            try:
+                await run_in_threadpool(context.start_project_review, ChatPrompt(question=question).question)
+            except HTTPException as exc:
+                yield ErrorEvent(message=str(exc.detail))
+                return
+            except ValidationError:
+                yield ErrorEvent(message='Enter a request of 1–4,000 characters.')
+                return
+            yield ThreadItemDoneEvent(item=AssistantMessageItem(
+                id=self.store.generate_item_id('message', thread, context),
+                thread_id=thread.id, created_at=datetime.now(timezone.utc),
+                content=[AssistantMessageContent(text='Project review queued. Follow the page-by-page progress above the score.')],
+            ))
+            return
+        if not context.kern:
+            yield ErrorEvent(message='Open a page with editable Kern to start.')
+            return
         previous = await self.store.load_thread_items(thread.id, input_user_message.id, 6, 'desc', context)
         history = []
         for item in reversed(previous.data):

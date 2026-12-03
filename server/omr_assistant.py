@@ -58,12 +58,22 @@ def available() -> bool:
 
 
 def proofread(
-    image: Path | None, number: int, draft: str, conversation: AssistantRequest, prior_draft: str | None = None
+    image: Path | None, number: int, draft: str, conversation: AssistantRequest, prior_draft: str | None = None,
+    *, project_pages: bool = False,
 ) -> AssistantReply:
     if not available():
         raise HTTPException(503, 'The OMR assistant has no vision model configured.')
     system = PROMPT
     heading = f'Original page {number}. Current Kern'
+    if project_pages:
+        system += (
+            '\nThe project is reviewed one page at a time. In this call, only review and revise the supplied page. '
+            'For explicitly requested pitch or accidental corrections, change only notes you can verify in the original. '
+            'Use !!!OTL and !!!COM before the spine header for a printed title and composer. '
+            'Use standard Humdrum layout directives such as !LO:TX for in-score instructions at the corresponding '
+            'staff and onset. Preserve a printed placement when it is clear. Avoid repeating global metadata on later pages '
+            'unless a new title or credit is actually printed there.'
+        )
     if image is None:
         system = PROMPT.replace('Use the supplied original page image and current Kern as evidence.', 'Use the supplied score as evidence.')
         system += (
@@ -107,8 +117,11 @@ def proofread(
         return AssistantReply.model_validate_json(choice['message']['content'])
     except HTTPError as exc:
         if exc.code == 429:
+            detail = exc.read(8192)
+            if b'DAILY_LIMIT_EXCEEDED' in detail:
+                raise HTTPException(429, 'The vision provider’s daily limit has been reached. Retry after it resets.') from exc
             raise HTTPException(429, 'The vision model is busy or has reached its usage limit.') from exc
-        raise HTTPException(502, 'The vision model rejected the request. Check the provider configuration.') from exc
+        raise HTTPException(502, f'The vision provider rejected the request (HTTP {exc.code}). Check the provider configuration.') from exc
     except (URLError, TimeoutError) as exc:
         raise HTTPException(504, 'The vision model could not be reached. Try again.') from exc
     except (KeyError, IndexError, TypeError, ValueError) as exc:

@@ -5,7 +5,7 @@ import {
   FileMusic, Image, Music2, RotateCcw, UploadCloud, ZoomIn,
 } from '@lucide/vue'
 import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
-import OmrAgent from './OmrAgent.vue'
+import OmrProjectChat from './OmrProjectChat.vue'
 import { kernChanges } from './kernReview.js'
 
 const props = defineProps({ taskId: String, settings: Object })
@@ -13,6 +13,11 @@ const emit = defineEmits(['navigate', 'open-score'])
 
 const statuses = { queued: 'Queued', running: 'Recognizing', ready: 'Recognized', failed: 'Needs attention' }
 const blankPage = '**kern\t**kern\n*clefF4\t*clefG2\n=1\t=1\n1r\t1r\n==\t==\n*-\t*-\n'
+const defaultReviewPrompt = `请逐页对照原谱校订现有的 Humdrum Kern。
+1. 补全原谱中的力度、渐强渐弱、重音、连音线、延音线和高低八度等音乐记号，并对齐到对应的音符、声部和起止位置。
+2. 识别原谱印出的标题、作者或作曲者、以及谱内的文字标注。将标题和作曲者写入相应的元信息字段，其他署名和标注按原谱放在对应位置。
+3. 核对转录中的音高和升、降、还原记号。修正能从原谱确认的错误，保留正确的音符、节奏、小节和声部。
+请用标准 Humdrum 记法返回完整的校订页，简述修改的位置，并指出看不清或跨页无法确认的地方。`
 const knownTypes = '.pdf,.png,.jpg,.jpeg,.webp'
 const tasks = ref([])
 const task = ref(null)
@@ -37,9 +42,14 @@ const pageProblem = ref('')
 const exportProblem = ref('')
 const picker = ref(null)
 const editor = ref(null)
+const assistant = ref(null)
 const agentPreview = ref(null)
+const projectProblem = ref('')
+const exportNotice = ref('')
+const drafts = ref(new Map())
 const exportDialog = ref(null)
 const metadata = ref({ title: '', composer: '', style: '' })
+const exportRange = ref({ start_page: 1, end_page: 1 })
 
 let pollTimer
 let taskRequest
@@ -57,11 +67,24 @@ const visibleTasks = computed(() => {
 const summary = computed(() => task.value?.pages?.find(item => item.number === selectedPage.value))
 const reviewedCount = computed(() => task.value?.pages.filter(item => item.reviewed).length ?? 0)
 const running = computed(() => ['queued', 'running'].includes(task.value?.status))
+const projectReview = computed(() => task.value?.project_review)
+const projectActive = computed(() => ['queued', 'running'].includes(projectReview.value?.status))
+const projectPages = computed(() => new Map(projectReview.value?.pages.map(item => [item.number, item])))
+const projectPage = computed(() => projectPages.value.get(selectedPage.value))
+const projectDone = computed(() => projectReview.value?.pages.filter(item => ['changed', 'unchanged'].includes(item.status)).length ?? 0)
+const projectChanges = computed(() => projectReview.value?.pages.filter(item => item.status === 'changed').length ?? 0)
+const projectFailure = computed(() => projectPage.value?.status === 'failed' ? projectPage.value :
+  projectReview.value?.pages.find(item => item.status === 'failed'))
+const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Changes available', unchanged: 'No changes', failed: 'Review needs attention' }
 const dirty = computed(() => text.value !== baseline.value)
+const projectDirty = computed(() => drafts.value.size > 0 || dirty.value)
 const reviewable = computed(() => Boolean(page.value && renderable.value && (page.value.text || dirty.value)))
-const canExport = computed(() => Boolean(task.value?.total_pages && !running.value &&
-  !dirty.value && !agentPreview.value && !loadingPage.value && !pendingAction.value &&
-  task.value.pages.every(item => item.status === 'ready')))
+const canExport = computed(() => Boolean(!pendingAction.value && task.value?.pages.some(item => item.status === 'ready')))
+const validExportRange = computed(() => {
+  const { start_page: start, end_page: end } = exportRange.value
+  return Number.isInteger(start) && Number.isInteger(end) && start >= 1 && end >= start && end <= task.value?.total_pages &&
+    task.value.pages.slice(start - 1, end).every(item => item.status === 'ready' && !drafts.value.has(item.number))
+})
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 async function request(url, options) {
@@ -69,7 +92,9 @@ async function request(url, options) {
   if (response.ok) return response.json()
   const data = await response.json().catch(() => null)
   const detail = data?.detail
-  throw new Error(typeof detail === 'string' ? detail : detail?.[0]?.msg || 'The OMR request could not be completed.')
+  const fallback = response.status === 413 ? 'The upload exceeds the server’s file size limit.' :
+    `The OMR request failed (HTTP ${response.status}).`
+  throw new Error(typeof detail === 'string' ? detail : detail?.[0]?.msg || fallback)
 }
 
 function json(method, data) {
@@ -85,18 +110,29 @@ function syncSource() {
   if (!page.value || !previewReady.value || agentPreview.value) return
   const current = editor.value?.contentWindow?.ScoreViewer?.getText()
   if (typeof current === 'string') text.value = current
+  rememberDraft()
+}
+
+function rememberDraft() {
+  if (!page.value || agentPreview.value) return
+  if (dirty.value) {
+    const previous = drafts.value.get(selectedPage.value)
+    drafts.value.set(selectedPage.value, { text: text.value, revision: previous?.revision ?? page.value.revision })
+  } else {
+    drafts.value.delete(selectedPage.value)
+  }
 }
 
 function canLeave() {
   syncSource()
-  return !dirty.value || window.confirm('Leave this OMR page and discard unsaved changes?')
+  return !projectDirty.value || window.confirm('Leave this OMR project and discard unsaved drafts?')
 }
 
 defineExpose({ canLeave })
 
 function beforeUnload(event) {
   syncSource()
-  if (dirty.value) {
+  if (projectDirty.value) {
     event.preventDefault()
     event.returnValue = ''
   }
@@ -129,10 +165,11 @@ async function getPage() {
     const result = await request(url, { signal: controller.signal })
     if (controller.signal.aborted) return
     baseline.value = result.text || result.generated || ''
-    text.value = baseline.value
+    text.value = drafts.value.get(selectedPage.value)?.text ?? baseline.value
     reviewed.value = result.reviewed
     page.value = result
     renderCurrent()
+    showProjectSuggestion()
   } catch (error) {
     if (!controller.signal.aborted) pageProblem.value = error.message
   } finally {
@@ -142,7 +179,8 @@ async function getPage() {
 
 function selectPage(number) {
   if (!Number.isInteger(number) || number < 1 || number > task.value.total_pages ||
-    number === selectedPage.value || pendingAction.value || !canLeave()) return
+    number === selectedPage.value || pendingAction.value) return
+  syncSource()
   resetPage()
   selectedPage.value = number
   originalExpanded.value = false
@@ -151,7 +189,7 @@ function selectPage(number) {
 
 function schedulePoll() {
   clearTimeout(pollTimer)
-  const active = props.taskId ? running.value : tasks.value.some(item => ['queued', 'running'].includes(item.status))
+  const active = props.taskId ? running.value || projectActive.value : tasks.value.some(item => ['queued', 'running'].includes(item.status))
   if (active) pollTimer = setTimeout(() => void refresh(true), 1700)
 }
 
@@ -171,8 +209,13 @@ async function refresh(background = false) {
     if (!taskId) {
       tasks.value = result
     } else {
+      const previous = projectPage.value?.status
       task.value = result
       if (!page.value && !loadingPage.value && ['ready', 'failed'].includes(summary.value?.status)) {
+        void getPage()
+      } else if (!dirty.value && !pendingAction.value && !loadingPage.value &&
+          (projectPage.value?.status === 'changed') !== (previous === 'changed')) {
+        resetPage()
         void getPage()
       }
     }
@@ -189,6 +232,9 @@ async function refresh(background = false) {
 watch(() => props.taskId, () => {
   clearTimeout(pollTimer)
   task.value = null
+  projectProblem.value = ''
+  exportNotice.value = ''
+  drafts.value.clear()
   resetPage()
   selectedPage.value = 1
   originalExpanded.value = false
@@ -250,6 +296,7 @@ function checkViewer() {
   clearTimeout(previewErrorTimer)
   configureViewer()
   renderCurrent()
+  showProjectSuggestion()
 }
 
 function renderCurrent() {
@@ -259,8 +306,8 @@ function renderCurrent() {
   renderError.value = ''
   const prior = text.value
   try {
+    baseline.value = viewer.normalizeSource(baseline.value)
     const normalized = viewer.open(prior)
-    if (baseline.value === prior) baseline.value = normalized
     text.value = normalized
   } catch (error) {
     renderError.value = error.message
@@ -304,12 +351,14 @@ async function savePage(markReviewed) {
   pageProblem.value = ''
   try {
     const result = await request(url, json('PUT', {
-      text: snapshot, reviewed: markReviewed || (!dirty.value && reviewed.value), revision: savingPage.revision,
+      text: snapshot, reviewed: markReviewed, revision: drafts.value.get(selectedPage.value)?.revision ?? savingPage.revision,
     }))
     if (page.value !== savingPage) return
     page.value = result
     baseline.value = result.text
     reviewed.value = result.reviewed
+    drafts.value.delete(selectedPage.value)
+    rememberDraft()
     if (summary.value) summary.value.reviewed = result.reviewed
     saved.value = result.reviewed ? 'Review saved' : 'Draft saved'
     void refresh(true)
@@ -320,9 +369,40 @@ async function savePage(markReviewed) {
   }
 }
 
+async function saveAllDrafts() {
+  syncSource()
+  if (!drafts.value.size || pendingAction.value) return
+  pendingAction.value = 'drafts'
+  projectProblem.value = ''
+  const url = taskUrl.value
+  const submitted = [...drafts.value].map(([number, draft]) => ({ number, ...draft }))
+  try {
+    const result = await request(url + '/drafts', json('PUT', { pages: submitted }))
+    if (url !== taskUrl.value) return
+    for (const draft of submitted) {
+      const stored = result.pages[draft.number]
+      const current = drafts.value.get(draft.number)
+      if (current?.text === draft.text) drafts.value.delete(draft.number)
+      else if (current) current.revision = stored.revision
+      if (draft.number === selectedPage.value) {
+        page.value = stored
+        baseline.value = stored.text
+        reviewed.value = stored.reviewed
+      }
+    }
+    saved.value = 'Project drafts saved'
+    void refresh(true)
+  } catch (error) {
+    if (url === taskUrl.value) projectProblem.value = error.message
+  } finally {
+    pendingAction.value = null
+  }
+}
+
 function startCorrection() {
   text.value = blankPage
   renderCurrent()
+  rememberDraft()
 }
 
 function restoreRecognition() {
@@ -330,16 +410,51 @@ function restoreRecognition() {
   text.value = page.value.generated
   saved.value = ''
   renderCurrent()
+  rememberDraft()
 }
 
 function previewAgentDraft(review) {
   syncSource()
-  if (!previewReady.value || pendingAction.value || text.value !== review.base) return
+  if (!previewReady.value || pendingAction.value || text.value !== review.base || agentPreview.value?.project) return
   const viewer = editor.value.contentWindow.ScoreViewer
   agentPreview.value = review
   renderable.value = false
   viewer.open(review.kern)
   viewer.showReview(kernChanges(review.base, review.kern))
+}
+
+function showProjectSuggestion() {
+  const suggestion = page.value?.project_suggestion
+  if (!suggestion || suggestion.revision !== page.value.revision || dirty.value) return
+  previewAgentDraft({ ...suggestion, project: true })
+}
+
+async function updateProject(action) {
+  syncSource()
+  if (pendingAction.value || (projectDirty.value && action === 'apply')) return
+  pendingAction.value = 'project'
+  projectProblem.value = ''
+  const url = taskUrl.value
+  try {
+    const result = await request(url + '/review/' + action, { method: 'POST' })
+    if (url !== taskUrl.value) return
+    task.value = result
+    if (action === 'apply' || action === 'discard') {
+      if (!dirty.value) {
+        resetPage()
+        await getPage()
+        if (action === 'apply') saved.value = 'Project edits saved'
+      }
+    } else if (projectPage.value?.status === 'changed' && !agentPreview.value && !dirty.value) {
+      await getPage()
+    }
+    schedulePoll()
+  } catch (error) {
+    if (url === taskUrl.value) projectProblem.value = error.message
+  } finally {
+    pendingAction.value = null
+    showProjectSuggestion()
+  }
 }
 
 function decideAgentDraft(accept) {
@@ -349,6 +464,14 @@ function decideAgentDraft(accept) {
   text.value = accept ? review.kern : review.base
   saved.value = ''
   renderCurrent()
+  rememberDraft()
+}
+
+function pageColor(item) {
+  if (drafts.value.has(item.number) || projectPages.value.get(item.number)?.status === 'changed' ||
+      (item.number === selectedPage.value && (dirty.value || agentPreview.value))) return 'changed'
+  if (item.reviewed) return 'reviewed'
+  return item.status === 'ready' ? 'ready' : 'pending'
 }
 
 async function retry() {
@@ -371,9 +494,17 @@ async function retry() {
 
 function openExport() {
   if (!canExport.value) return
+  syncSource()
+  const pages = task.value.pages
+  const ready = item => item?.status === 'ready' && !drafts.value.has(item.number)
+  let start = ready(summary.value) ? selectedPage.value : pages.find(item => ready(item))?.number ?? 1
+  let end = start
+  while (ready(pages[start - 2])) start--
+  while (ready(pages[end])) end++
+  exportRange.value = { start_page: start, end_page: end }
   metadata.value = {
-    title: task.value.title || task.value.filename.replace(/\.[^.]+$/, ''),
-    composer: task.value.composer || '',
+    title: task.value.score_title || task.value.title || task.value.filename.replace(/\.[^.]+$/, ''),
+    composer: task.value.score_composer || task.value.composer || '',
     style: task.value.style || '',
   }
   exportProblem.value = ''
@@ -381,16 +512,16 @@ function openExport() {
 }
 
 async function exportScore() {
-  if (!canExport.value) return
+  if (!canExport.value || !validExportRange.value) return
   pendingAction.value = 'export'
   exportProblem.value = ''
   const url = taskUrl.value
   try {
-    const result = await request(url + '/export', json('POST', metadata.value))
+    const result = await request(url + '/export', json('POST', { ...metadata.value, ...exportRange.value }))
     if (url !== taskUrl.value) return
     task.value.library_id = result.id
     exportDialog.value.close()
-    emit('open-score', result.id)
+    exportNotice.value = 'Exported to Library.'
   } catch (error) {
     if (url === taskUrl.value) exportProblem.value = error.message
   } finally {
@@ -487,6 +618,10 @@ onBeforeUnmount(() => {
         </div>
         <div class="omr-tools">
           <a class="secondary omr-download" :href="taskUrl + '/source'" download><Download :size="16" /> Original file</a>
+          <button v-if="task.assistant_available && !projectReview" type="button" class="secondary"
+            :disabled="Boolean(pendingAction) || task.status !== 'ready'" @click="assistant?.open()">Review all pages</button>
+          <button v-if="projectDirty" type="button" class="primary" :disabled="Boolean(pendingAction)"
+            @click="saveAllDrafts">Save all drafts</button>
           <button v-if="task.status === 'failed'" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="retry">
             <RotateCcw :size="16" /> Retry recognition
           </button>
@@ -501,16 +636,30 @@ onBeforeUnmount(() => {
 
       <progress v-if="running && task.total_pages" class="omr-progress" :value="task.completed_pages" :max="task.total_pages" aria-label="Recognition progress"></progress>
       <p v-if="task.error" class="omr-problem" role="alert">{{ task.error }}</p>
+      <p v-if="projectProblem" class="omr-problem" role="alert">{{ projectProblem }}</p>
+      <p v-if="exportNotice" class="omr-review-note" role="status">{{ exportNotice }}</p>
+      <section v-if="projectReview" class="omr-project-review" aria-label="Project review">
+        <div>
+          <strong>Project review</strong>
+          <p role="status">{{ projectDone }} / {{ task.total_pages }} pages reviewed · {{ projectChanges }} with changes<span v-if="projectActive"> · Reviewing</span></p>
+          <p v-if="projectFailure" class="omr-problem" role="alert">Page {{ projectFailure.number }} · {{ projectFailure.message }}</p>
+        </div>
+        <div class="omr-tools">
+          <button v-if="projectReview.status === 'failed'" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('retry')">Resume review</button>
+          <button type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('discard')">Discard review</button>
+          <button type="button" class="primary" :disabled="projectReview.status !== 'ready' || Boolean(pendingAction) || projectDirty" @click="updateProject('apply')">Apply to project</button>
+        </div>
+      </section>
       <p v-if="!task.total_pages" class="omr-empty">{{ task.status === 'failed' ? 'The original pages could not be opened.' : 'Preparing the original pages…' }}</p>
 
       <template v-if="task.total_pages">
         <nav class="omr-pages" aria-label="Original pages">
           <button type="button" class="icon-button" aria-label="Previous page" :disabled="selectedPage === 1 || Boolean(pendingAction)" @click="selectPage(selectedPage - 1)"><ChevronLeft :size="18" /></button>
           <div class="omr-page-list">
-            <button v-for="item in task.pages" :key="item.number" type="button" class="omr-page" :data-status="item.status"
-              :aria-label="'Page ' + item.number + ', ' + (item.reviewed ? 'reviewed' : statuses[item.status] || item.status)"
+            <button v-for="item in task.pages" :key="item.number" type="button" class="omr-page" :data-page-color="pageColor(item)"
+              :aria-label="'Page ' + item.number + ', ' + (pageColor(item) === 'changed' ? 'Changes available' : (projectPageLabels[projectPages.get(item.number)?.status] || (item.reviewed ? 'reviewed' : statuses[item.status]) || item.status))"
               :aria-current="item.number === selectedPage ? 'page' : undefined" :disabled="Boolean(pendingAction)" @click="selectPage(item.number)">
-              {{ item.number }}<Check v-if="item.reviewed" :size="13" /><i v-else aria-hidden="true"></i>
+              {{ item.number }}<i aria-hidden="true"></i>
             </button>
           </div>
           <button type="button" class="icon-button" aria-label="Next page" :disabled="selectedPage === task.total_pages || Boolean(pendingAction)" @click="selectPage(selectedPage + 1)"><ChevronRight :size="18" /></button>
@@ -535,6 +684,7 @@ onBeforeUnmount(() => {
               <div class="omr-pane-heading"><h2 id="omr-kern-heading"><CodeXml :size="16" /> Kern</h2></div>
               <div class="omr-pane-heading"><h2 id="omr-result-heading"><Music2 :size="16" /> Rendered score</h2></div>
             </header>
+            <p v-if="projectPage?.message && projectPage.status !== 'failed'" class="omr-review-note">{{ projectPage.message }}</p>
             <p v-if="summary?.error" class="omr-pane-notice">{{ summary.error }}</p>
             <p v-if="page?.generated?.startsWith('!! Transcoda stopped before completing this page.')" class="omr-pane-notice">
               Recognition stopped before the end of this page. Check it against the original.
@@ -563,21 +713,25 @@ onBeforeUnmount(() => {
             </footer>
           </section>
         </div>
-        <OmrAgent :key="pageUrl" :endpoint="pageUrl + '/chat'" :page-number="selectedPage"
+        <OmrProjectChat ref="assistant" :key="taskId" :endpoint="pageUrl + '/chat'" :page-number="selectedPage"
           :text="text" :ready="Boolean(page && previewReady && text.trim())" :busy="Boolean(pendingAction)"
-          :preview="agentPreview" automatic @preview="previewAgentDraft" @decide="decideAgentDraft" />
+          :prompt="defaultReviewPrompt" :dirty="projectDirty" :review="projectReview"
+          :preview="agentPreview?.project ? null : agentPreview" @preview="previewAgentDraft" @decide="decideAgentDraft" @response="refresh(true)" />
       </template>
 
       <dialog ref="exportDialog" aria-labelledby="omr-export-heading">
         <form @submit.prevent="exportScore">
           <h2 id="omr-export-heading">{{ task.library_id ? 'Export another copy' : 'Export to Library' }}</h2>
+          <label>From page <input v-model.number="exportRange.start_page" type="number" min="1" :max="task.total_pages" required /></label>
+          <label>Through page <input v-model.number="exportRange.end_page" type="number" min="1" :max="task.total_pages" required /></label>
+          <p v-if="!validExportRange" class="omr-problem">Choose a range of recognized pages and save any drafts in that range.</p>
           <label>Title <input v-model.trim="metadata.title" required maxlength="250" autofocus /></label>
           <label>Composer <input v-model.trim="metadata.composer" maxlength="250" /></label>
           <label>Style <input v-model.trim="metadata.style" maxlength="250" /></label>
           <p v-if="exportProblem" role="alert">{{ exportProblem }}</p>
           <div class="dialog-actions">
             <button type="button" class="secondary" @click="exportDialog.close()">Cancel</button>
-            <button type="submit" class="primary" :disabled="Boolean(pendingAction)">Export score</button>
+            <button type="submit" class="primary" :disabled="Boolean(pendingAction) || !validExportRange">Export score</button>
           </div>
         </form>
       </dialog>
@@ -637,6 +791,9 @@ onBeforeUnmount(() => {
 .omr-tools .primary, .omr-tools .secondary { min-height: 36px; padding: .32rem .57rem; font-size: .78rem; }
 .omr-progress { display: block; width: 100%; height: 5px; accent-color: var(--accent); margin: 0 0 .55rem; border: 0; }
 .omr-review > .omr-problem { padding: .52rem 0; }
+.omr-project-review { display: flex; justify-content: space-between; gap: .75rem; flex-wrap: wrap; align-items: center; padding: .65rem .8rem; background: var(--pale); border-radius: 10px; font-size: .85rem; }
+.omr-project-review p { margin: .18rem 0 0; }
+.omr-review-note { padding: .4rem .65rem; background: var(--pale); color: var(--muted); font-size: .78rem; }
 .omr-pages {
   display: flex; align-items: center; justify-content: space-between; gap: .52rem; background: white;
   border: 1px solid var(--line); border-radius: 10px; margin: .65rem 0 .7rem; padding: .17rem .22rem;
@@ -649,11 +806,10 @@ onBeforeUnmount(() => {
   background: #f4f6fa; color: #34445b; font-size: .8rem; font-variant-numeric: tabular-nums;
 }
 .omr-page[aria-current] { background: var(--pale); color: var(--brand); border-color: #abc4ef; font-weight: 680; }
-.omr-page i { width: 6px; height: 6px; background: #a5aebd; border-radius: 50%; }
-.omr-page[data-status="ready"] i, .omr-page svg { color: #267253; background: transparent; }
-.omr-page[data-status="ready"] i { background: #428c6b; }
-.omr-page[data-status="running"] i { background: var(--accent); }
-.omr-page[data-status="failed"] i { background: #ba7137; }
+.omr-page i { width: 7px; height: 7px; border-radius: 50%; background: #c43e45; }
+.omr-page[data-page-color="ready"] i { background: #2873d3; }
+.omr-page[data-page-color="changed"] i { background: #e3a800; }
+.omr-page[data-page-color="reviewed"] i { background: #28855c; }
 
 .omr-comparison { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr); align-items: start; gap: .78rem; }
 .omr-pane { min-width: 0; display: flex; flex-direction: column; }

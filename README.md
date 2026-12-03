@@ -69,9 +69,9 @@ The published Transcoda weights are licensed under [CC BY-NC 4.0](https://huggin
 
 ### OMR assistant
 
-Opening a recognized page for the first time automatically asks the assistant to compare the original with the current Kern and restore missing markings. The chat button opens the project's OpenAI ChatKit conversation. For each turn NotaDance sends the selected page image, current Kern (including unsaved edits), and up to six recent messages to the configured vision provider.
+**Review all pages** starts a project review using the default request for missing markings. In ChatKit, use **Entire project** to provide custom instructions or **Current page** for a single-page question. The server reviews saved Kern and the original image in page order, retaining completed pages if the review pauses. Resume a paused review once the provider is available.
 
-Suggestions preview directly in the editor and rendered score, with green added lines and red deleted lines. **Apply to editor** accepts the changes as edits. **Revert** restores the previous draft. **Save draft** persists accepted OMR changes. Reader has its own conversation for each score and supports analysis, edit suggestions, and links to Kern lines and notes.
+Proposed changes appear in the editor and rendered score as each page finishes, with green added lines and red deleted lines. **Apply to project** saves the reviewed pages in one transaction. Draft edits stay available while switching pages. **Save all drafts** saves them together. The export dialog accepts a range of recognized pages, even while recognition is still running. Reader has its own conversation for each score and supports analysis, edit suggestions, and links to Kern lines and notes.
 
 Set `SCOREVIEWER_OMR_AI_MODEL` to a vision model that supports JSON mode over Chat Completions. Put `SCOREVIEWER_OMR_AI_KEY` in the project root’s server-side `.env` for an authenticated provider. The default API base URL is `https://api.openai.com/v1`. Set `SCOREVIEWER_OMR_AI_URL` to use a different OpenAI-compatible API. For a deployed site, set `SCOREVIEWER_CHATKIT_DOMAIN_KEY` to your registered ChatKit domain key.
 
