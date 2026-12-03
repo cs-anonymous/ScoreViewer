@@ -10,14 +10,17 @@ from pathlib import Path
 from typing import Annotated, Iterable, Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from filelock import FileLock
 from pydantic import BaseModel, StringConstraints, field_validator
 
-from .recordings import catalog_sources, recordings_for
+from .accounts import Accounts
 from .omr import OmrJobs
+from .recordings import catalog_sources, recordings_for
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -146,14 +149,16 @@ def library_scores(path: Path, prefix: str, collection: Collection | None):
         yield Score(prefix + identity, file.stem, composer, style, False, file, collection, relative.parts[:-1], sources)
 
 
-def managed_score(key: str) -> Score:
-    if not re.fullmatch(r'[0-9a-f]{32}', key):
+def managed_score(key: str, owner: str | None) -> Score:
+    if not owner or not re.fullmatch(r'[0-9a-f]{32}', key):
         raise HTTPException(404, 'Score not found.')
     directory = MANAGED / key
     try:
         labels = json.loads((directory / 'metadata.json').read_text(encoding='utf-8'))
     except FileNotFoundError as exc:
         raise HTTPException(404, 'Score not found.') from exc
+    if labels.get('owner') != owner:
+        raise HTTPException(404, 'Score not found.')
     folders = tuple(label for label in (labels['style'], labels['composer']) if label)
     sources = tuple(tuple(source) for source in labels.get('sources', []))
     return Score(key, labels['title'], labels['composer'], labels['style'], True,
@@ -168,27 +173,29 @@ def read_only_scores():
         yield from library_scores(COMPACT, 'compact-', 'compact')
 
 
-def find_score(key: str) -> Score:
+def find_score(key: str, owner: str | None) -> Score:
     if key.startswith(('sample-', 'library-', 'compact-')):
         for score in read_only_scores():
             if score.id == key:
                 return score
         raise HTTPException(404, 'Score not found.')
-    return managed_score(key)
+    return managed_score(key, owner)
 
 
-def export_omr_score(key: str, labels: dict, text: str):
+def export_omr_score(key: str, labels: dict, text: str, owner: str):
     score = NewScore(**labels, text=text)
     if (MANAGED / key).is_dir():
-        return managed_score(key).detail()
-    return write_managed_score(key, score)
+        return managed_score(key, owner).detail()
+    return write_managed_score(key, score, owner)
 
 
-omr = OmrJobs(DATA / 'omr', lambda text: ScoreContent(text=text).text, export_omr_score)
+accounts = Accounts(DATA / 'accounts')
+omr = OmrJobs(DATA / 'omr', lambda text: ScoreContent(text=text).text, export_omr_score, accounts.owner)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    accounts.start()
     omr.start()
     try:
         yield
@@ -197,7 +204,29 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title='ScoreViewer', lifespan=lifespan)
+app.include_router(accounts.router)
 app.include_router(omr.router)
+
+
+@app.middleware('http')
+async def account_api_requests(request: Request, call_next):
+    if not request.url.path.startswith('/api/'):
+        return await call_next(request)
+    if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
+        origin = request.headers.get('origin')
+        if origin and origin != f'{request.url.scheme}://{request.url.netloc}':
+            return JSONResponse({'detail': 'Open ScoreViewer to make this change.'}, status_code=403)
+    response = await call_next(request)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def account_validation_error(request: Request, error: RequestValidationError):
+    if request.url.path in {'/api/account/register', '/api/account/login'}:
+        errors = [{'loc': item['loc'], 'msg': item['msg'], 'type': item['type']} for item in error.errors()]
+        return JSONResponse({'detail': errors}, status_code=422)
+    return await request_validation_exception_handler(request, error)
 
 
 @app.get('/api/health')
@@ -206,11 +235,17 @@ def health():
 
 
 @app.get('/api/scores')
-def list_scores():
+def list_scores(request: Request):
     scores = list(read_only_scores())
-    if MANAGED.is_dir():
-        scores.extend(managed_score(path.name) for path in MANAGED.iterdir()
-                      if re.fullmatch(r'[0-9a-f]{32}', path.name) and path.is_dir())
+    owner = accounts.owner(request)
+    if owner and MANAGED.is_dir():
+        for path in MANAGED.iterdir():
+            if path.is_dir() and re.fullmatch(r'[0-9a-f]{32}', path.name):
+                try:
+                    scores.append(managed_score(path.name, owner))
+                except HTTPException as exc:
+                    if exc.status_code != 404:
+                        raise
     summaries = []
     for score in scores:
         try:
@@ -227,8 +262,8 @@ def list_scores():
 
 
 @app.get('/api/scores/{key}')
-def get_score(key: str):
-    return find_score(key).detail()
+def get_score(key: str, request: Request):
+    return find_score(key, accounts.owner(request)).detail()
 
 
 def declared_sources(text: str) -> tuple[tuple[str, str], ...]:
@@ -247,35 +282,35 @@ def declared_sources(text: str) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(set(candidates) & verified))
 
 
-def score_recordings(key: str):
-    score = find_score(key)
+def score_recordings(key: str, owner: str | None):
+    score = find_score(key, owner)
     sources = score.sources or declared_sources(score.detail()['text'])
     return recordings_for(sources)
 
 
-def find_recording(key: str, recording_id: str):
-    for recording in score_recordings(key):
+def find_recording(key: str, recording_id: str, owner: str | None):
+    for recording in score_recordings(key, owner):
         if recording.id == recording_id:
             return recording
     raise HTTPException(404, 'Recording not found for this score.')
 
 
 @app.get('/api/scores/{key}/recordings')
-def list_recordings(key: str):
-    return [recording.summary() for recording in score_recordings(key)]
+def list_recordings(key: str, request: Request):
+    return [recording.summary() for recording in score_recordings(key, accounts.owner(request))]
 
 
 @app.get('/api/scores/{key}/recordings/{recording_id}/midi')
-def performance_midi(key: str, recording_id: str):
-    recording = find_recording(key, recording_id)
+def performance_midi(key: str, recording_id: str, request: Request):
+    recording = find_recording(key, recording_id, accounts.owner(request))
     return FileResponse(recording.midi, media_type='audio/midi')
 
 
 @app.get('/api/scores/{key}/recordings/{recording_id}/alignment')
-def performance_alignment(key: str, recording_id: str):
+def performance_alignment(key: str, recording_id: str, request: Request):
     from .recording_alignment import build_alignment
 
-    recording = find_recording(key, recording_id)
+    recording = find_recording(key, recording_id, accounts.owner(request))
     if not recording.aligned:
         raise HTTPException(404, 'Synchronized score playback is unavailable for this recording.')
     try:
@@ -286,16 +321,17 @@ def performance_alignment(key: str, recording_id: str):
 
 
 @app.post('/api/scores', status_code=201)
-def create_score(score: NewScore):
-    return write_managed_score(uuid4().hex, score)
+def create_score(score: NewScore, request: Request, response: Response):
+    return write_managed_score(uuid4().hex, score, accounts.owner(request, response))
 
 
-def write_managed_score(key: str, score: NewScore):
-    source = find_score(score.source_id) if score.source_id else None
+def write_managed_score(key: str, score: NewScore, owner: str):
+    source = find_score(score.source_id, owner) if score.source_id else None
     MANAGED.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=MANAGED, prefix='.new-'))
     try:
         labels = score.model_dump(exclude={'text', 'source_id'})
+        labels['owner'] = owner
         labels['sources'] = source.sources if source and source.sources else declared_sources(score.text)
         (directory / 'metadata.json').write_text(json.dumps(labels, ensure_ascii=False), encoding='utf-8')
         (directory / 'score.krn').write_bytes(score.text.encode('utf-8'))
@@ -303,12 +339,12 @@ def write_managed_score(key: str, score: NewScore):
     finally:
         if directory.exists():
             shutil.rmtree(directory)
-    return managed_score(key).detail()
+    return managed_score(key, owner).detail()
 
 
 @app.put('/api/scores/{key}')
-def save_score(key: str, updated: UpdatedScore):
-    score = find_score(key)
+def save_score(key: str, updated: UpdatedScore, request: Request):
+    score = find_score(key, accounts.owner(request))
     if not score.writable:
         raise HTTPException(403, 'Save a copy of this score before editing its stored version.')
     with FileLock(str(score.path.with_suffix('.lock'))):

@@ -21,6 +21,11 @@ function createEmptyLine(line) {
 	}
 
 	var text = EDITOR.session.getLine(line - 1);
+	if (scoreViewerOptions.compactSource) {
+		EDITOR.session.insert({row: line - 1, column: 0}, createNullLine("!", scoreViewerSourceLine(line - 1)));
+		FreezeRendering = freezeBackup;
+		return;
+	}
 	var output = "";
 	if (text[0] == '\t') {
 		output += '\t';

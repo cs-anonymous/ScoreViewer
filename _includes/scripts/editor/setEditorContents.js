@@ -20,8 +20,8 @@ function setEditorContents(line, field, token, id, dontredraw) {
 	}
 
 	var i;
-	var linecontent = EDITOR.session.getLine(line-1);
-	var range = new Range(line-1, 0, line-1, linecontent.length);
+	var linecontent = scoreViewerSourceLine(line - 1);
+	var range = new Range(line - 1, 0, line - 1, EDITOR.session.getLine(line - 1).length);
 
 	var components = linecontent.split(/\t+/);
 	components[field-1] = token;

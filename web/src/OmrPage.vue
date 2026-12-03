@@ -2,13 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, CodeXml, Download,
-  FileMusic, Image, Music2, RotateCcw, UploadCloud, ZoomIn,
+  FileMusic, Image, Music2, RotateCcw, UploadCloud, X, ZoomIn,
 } from '@lucide/vue'
 
-const props = defineProps({ taskId: String })
-const emit = defineEmits(['navigate', 'open-score'])
+const props = defineProps({ taskId: String, settings: Object })
+const emit = defineEmits(['navigate', 'open-score', 'settings'])
 
 const statuses = { queued: 'Queued', running: 'Recognizing', ready: 'Recognized', failed: 'Needs attention' }
+const historyOptions = [
+  { id: 'all', label: 'All conversions' },
+  { id: 'pending', label: 'Awaiting export' },
+  { id: 'exported', label: 'Exported to Library' },
+]
 const blankPage = '**kern\t**kern\n*clefF4\t*clefG2\n=1\t=1\n1r\t1r\n==\t==\n*-\t*-\n'
 const knownTypes = '.pdf,.png,.jpg,.jpeg,.webp'
 const tasks = ref([])
@@ -36,6 +41,7 @@ const exportProblem = ref('')
 const picker = ref(null)
 const editor = ref(null)
 const exportDialog = ref(null)
+const settingsDialog = ref(null)
 const metadata = ref({ title: '', composer: '', style: '' })
 
 let pollTimer
@@ -46,6 +52,12 @@ let previewErrorTimer
 
 const taskUrl = computed(() => '/api/omr/' + encodeURIComponent(props.taskId))
 const pageUrl = computed(() => taskUrl.value + '/pages/' + selectedPage.value)
+const defaultViewerMode = computed(() => props.settings?.viewerMode === 'source' ? 'source' : 'score')
+const historyFilter = computed(() => historyOptions.find(item => item.id === props.settings?.historyFilter)?.id ?? 'all')
+const visibleTasks = computed(() => {
+  if (historyFilter.value === 'all') return tasks.value
+  return tasks.value.filter(task => Boolean(task.library_id) === (historyFilter.value === 'exported'))
+})
 const summary = computed(() => task.value?.pages?.find(item => item.number === selectedPage.value))
 const reviewedCount = computed(() => task.value?.pages.filter(item => item.reviewed).length ?? 0)
 const running = computed(() => ['queued', 'running'].includes(task.value?.status))
@@ -84,7 +96,15 @@ function canLeave() {
   return !dirty.value || window.confirm('Leave this OMR page and discard unsaved changes?')
 }
 
-defineExpose({ canLeave })
+function openSettings() {
+  settingsDialog.value?.showModal()
+}
+
+defineExpose({ canLeave, openSettings })
+
+function updateSettings(change) {
+  emit('settings', { viewerMode: defaultViewerMode.value, historyFilter: historyFilter.value, ...change })
+}
 
 function beforeUnload(event) {
   syncSource()
@@ -181,7 +201,7 @@ watch(() => props.taskId, () => {
   task.value = null
   resetPage()
   selectedPage.value = 1
-  viewerMode.value = 'score'
+  viewerMode.value = defaultViewerMode.value
   originalExpanded.value = false
   void refresh()
 }, { immediate: true })
@@ -261,6 +281,7 @@ function renderCurrent() {
 }
 
 watch(viewerMode, configureViewer)
+watch(defaultViewerMode, mode => { viewerMode.value = mode })
 
 function receive(event) {
   if (event.origin !== location.origin || event.source !== editor.value?.contentWindow) return
@@ -430,8 +451,9 @@ onBeforeUnmount(() => {
         <header><h2 id="omr-history-heading">Conversions</h2></header>
         <p v-if="loading" class="omr-empty">Loading conversions…</p>
         <p v-else-if="!tasks.length" class="omr-empty">Uploaded scores will appear here.</p>
+        <p v-else-if="!visibleTasks.length" class="omr-empty">No conversions match your history filter.</p>
         <ul v-else>
-          <li v-for="item in tasks" :key="item.id">
+          <li v-for="item in visibleTasks" :key="item.id">
             <a :href="'/omr/' + item.id" class="omr-task-link" @click.exact.prevent="emit('navigate', '/omr/' + item.id)">
               <span class="omr-file-icon"><FileMusic :size="20" :stroke-width="1.6" /></span>
               <span class="omr-task-name">
@@ -560,6 +582,26 @@ onBeforeUnmount(() => {
       </dialog>
     </template>
   </main>
+
+  <dialog ref="settingsDialog" aria-labelledby="omr-settings-heading">
+    <header class="recordings-heading">
+      <h2 id="omr-settings-heading">OMR settings</h2>
+      <button type="button" class="icon-button" aria-label="Close OMR settings" @click="settingsDialog.close()"><X :size="18" /></button>
+    </header>
+    <label class="setting-row">
+      <span>Default review view</span>
+      <select :value="defaultViewerMode" @change="updateSettings({ viewerMode: $event.target.value })">
+        <option value="score">Score</option>
+        <option value="source">Kern</option>
+      </select>
+    </label>
+    <label class="setting-row">
+      <span>Show in conversion history</span>
+      <select :value="historyFilter" @change="updateSettings({ historyFilter: $event.target.value })">
+        <option v-for="item in historyOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
+      </select>
+    </label>
+  </dialog>
 </template>
 
 <style scoped>

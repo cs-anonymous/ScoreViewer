@@ -14,6 +14,9 @@
 
 
 function createNullLine(token, textline) {
+	if (scoreViewerOptions.compactSource && textline.includes("\t")) {
+		return textline.split("\t").map(() => token).join("\t") + "\n";
+	}
 	var newline = "";
 	if (textline[0] == '\t') {
 		newline += '\t';

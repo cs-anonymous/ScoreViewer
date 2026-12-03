@@ -18,7 +18,84 @@ const scoreViewport = {
   geometryFrame: 0,
   pendingFollow: null,
   zoomTimer: 0,
+  sourcePositions: new Map(),
+  sourceVersion: -1,
+  sourceMarker: null,
+  sourceRow: -1,
+  cursor: null,
 };
+
+function scoreSourceRow(id) {
+  const line = id?.match(/^[^-]+-L([1-9]\d*)(?:F|$)/)?.[1];
+  return line ? Number(line) - 1 : -1;
+}
+
+function clearScoreViewportCursor() {
+  scoreViewport.cursor?.remove();
+  if (scoreViewport.sourceMarker !== null) EDITOR.session.removeMarker(scoreViewport.sourceMarker);
+  scoreViewport.sourceMarker = null;
+  scoreViewport.sourceRow = -1;
+}
+
+function highlightScoreSource(row, center) {
+  if (row < 0 || row >= EDITOR.session.getLength()) return;
+  if (row !== scoreViewport.sourceRow) {
+    if (scoreViewport.sourceMarker !== null) EDITOR.session.removeMarker(scoreViewport.sourceMarker);
+    scoreViewport.sourceMarker = EDITOR.session.addMarker(
+      new Range(row, 0, row, 1), "scoreviewer-source-cursor", "fullLine", false,
+    );
+    scoreViewport.sourceRow = row;
+  }
+  if (center && InputVisible && !EDITOR.isRowFullyVisible(row)) EDITOR.scrollToLine(row, true, false);
+}
+
+function placeScoreViewportCursor(element, system) {
+  const target = element.querySelector(".notehead") ?? element;
+  const bounds = target.getBoundingClientRect();
+  const systemBounds = system.getBoundingClientRect();
+  const layer = system.parentNode;
+  const transform = layer.getScreenCTM();
+  if (!bounds.height || !systemBounds.height || !transform?.a) return;
+  const x = element.matches(".measure") ? bounds.left : (bounds.left + bounds.right) / 2;
+  const inverse = transform.inverse();
+  const top = new DOMPoint(x, systemBounds.top).matrixTransform(inverse);
+  const bottom = new DOMPoint(x, systemBounds.bottom).matrixTransform(inverse);
+  const noteWidth = bounds.width / Math.abs(transform.a);
+  const width = element.matches(".measure") ? 210 : Math.max(180, Math.min(420, noteWidth * 1.55));
+  const cursor = scoreViewport.cursor ??= document.createElementNS(layer.namespaceURI, "rect");
+  cursor.setAttribute("class", "scoreviewer-playback-cursor");
+  cursor.setAttribute("aria-hidden", "true");
+  cursor.setAttribute("x", top.x - width / 2);
+  cursor.setAttribute("y", top.y - 80);
+  cursor.setAttribute("width", width);
+  cursor.setAttribute("height", bottom.y - top.y + 160);
+  cursor.setAttribute("rx", width * .14);
+  if (cursor.parentNode !== layer) layer.append(cursor);
+}
+
+async function locateScoreSource(event) {
+  const {row, column} = EDITOR.renderer.screenToTextCoordinates(event.clientX, event.clientY);
+  const line = EDITOR.session.getLine(row);
+  if (scoreViewport.sourceVersion !== scoreViewerRenderVersion) {
+    try {
+      await withRenderedScore(() => scoreViewport.timemap);
+    } catch {
+      return;
+    }
+    if (line !== EDITOR.session.getLine(row)) return;
+  }
+  const positions = scoreViewport.sourcePositions.get(row);
+  if (!positions?.length || scoreViewport.sourceVersion !== scoreViewerRenderVersion) return;
+  const token = getFieldAndSubtoken(line, column);
+  const distance = ({milliseconds}) => Math.abs(milliseconds - scoreViewport.milliseconds);
+  const entry = positions.reduce((nearest, item) => distance(item) < distance(nearest) ? item : nearest);
+  const field = "L" + (row + 1) + "F" + token.field;
+  const exact = field + (token.subspine > 0 ? "S" + token.subspine : "");
+  const anchor = entry.ids.find(id => id.endsWith("-" + exact))
+    ?? entry.ids.find(id => id.endsWith("-" + field)) ?? entry.ids[0];
+  followScoreViewport(entry.milliseconds, {force: true, playing: scoreViewport.playbackFollowing, anchor});
+  emitScoreViewerMessage("source-position", {milliseconds: entry.milliseconds, page: entry.page, anchor});
+}
 
 function scoreScroller() {
   return document.querySelector("#output-container");
@@ -115,6 +192,7 @@ function preloadScoreViewport(page) {
 }
 
 function resetScoreViewport(result) {
+  clearScoreViewportCursor();
   const output = document.querySelector("#output");
   const ratio = scoreViewport.items[result.page - 1]?.ratio || .707;
   scoreViewport.items = Array.from({length: result.pages}, () => {
@@ -126,6 +204,7 @@ function resetScoreViewport(result) {
   scoreViewport.preferredPage = result.page;
   scoreViewport.timed = [];
   scoreViewport.timelines = new Map();
+  scoreViewport.sourcePositions.clear();
   scoreViewport.lastFollow = "";
   scoreViewport.followSystem = null;
   scoreViewport.suppressScroll = performance.now() + 180;
@@ -147,9 +226,14 @@ function resetScoreViewport(result) {
   scoreViewport.timemap = vrvWorker.execute("scoreViewerTimemap", []).then(timemap => {
     if (version !== scoreViewerRenderVersion) return [];
     setScoreViewportTimemap(timemap);
+    scoreViewport.sourceVersion = version;
     const pending = scoreViewport.pendingFollow;
     scoreViewport.pendingFollow = null;
     if (pending) followScoreViewport(...pending);
+    else if (scoreViewportSourceSync && scoreViewport.latestPlayback) {
+      const [milliseconds, options] = scoreViewport.latestPlayback;
+      followScoreViewport(milliseconds, {...options, force: true});
+    }
     return timemap;
   }).catch(() => []);
 }
@@ -169,6 +253,19 @@ function setScoreViewportTimemap(timemap) {
       entries.push({milliseconds: event.tstamp, ids});
       grouped.set(event.page, entries);
       anchor = ids[0];
+      if (scoreViewportSourceSync) {
+        const byRow = new Map();
+        for (const id of ids) {
+          const row = scoreSourceRow(id);
+          if (row < 0) continue;
+          if (!byRow.has(row)) byRow.set(row, []);
+          byRow.get(row).push(id);
+        }
+        for (const [row, rowIds] of byRow) {
+          if (!scoreViewport.sourcePositions.has(row)) scoreViewport.sourcePositions.set(row, []);
+          scoreViewport.sourcePositions.get(row).push({milliseconds: event.tstamp, page: event.page, ids: rowIds});
+        }
+      }
     } else if (page !== event.page) {
       anchor = undefined;
     }
@@ -248,7 +345,7 @@ function setScoreViewportPlaybackFollowing(following) {
   scoreViewport.lastFollow = "";
   scoreViewport.followSystem = null;
   clearTimeout(scoreViewport.resumeTimer);
-  window.ScoreViewer?.setPlayingNotes([]);
+  if (!scoreViewportSourceSync) window.ScoreViewer?.setPlayingNotes([]);
 }
 
 function deferScoreViewportFollow() {
@@ -314,6 +411,7 @@ async function showScoreViewportPage(page, notifyPosition = true) {
   scoreViewport.lastFollow = "";
   scoreViewport.followSystem = null;
   document.querySelector("#output").classList.remove("scoreviewer-center-space");
+  clearScoreViewportCursor();
   window.ScoreViewer?.setPlayingNotes([]);
   updateScoreViewportPage(number, scoreViewport.timelines.get(number)?.[0]?.milliseconds ?? 0,
     notifyPosition && !scoreViewport.playbackFollowing);
@@ -360,14 +458,20 @@ function followScoreViewport(milliseconds, {force = false, playing = false, ids,
   }
   void requestScoreViewportPage(page).then(item => {
     if (!item || scoreViewport.lastFollow !== key) return;
-    const element = anchor && item.node.firstElementChild?.getElementById(anchor);
-    const system = element?.closest("g.system") ?? element;
+    const svg = item.node.firstElementChild;
+    const element = (anchor && svg?.getElementById(anchor)) || (entry.anchor && svg?.getElementById(entry.anchor));
+    const system = element?.closest("g.system");
     if (system && canFollow && (!playing || !scoreViewport.manualBrowsing) &&
       (force || scoreViewport.followSystem !== system)) {
       scoreViewport.followSystem = system;
       centerScoreViewportSystem(system);
     }
-    window.ScoreViewer?.setPlayingNotes(ids ?? entry.active);
+    if (scoreViewportSourceSync && element && system) {
+      placeScoreViewportCursor(element, system);
+      highlightScoreSource(scoreSourceRow(element.id), playing || force);
+    } else {
+      window.ScoreViewer?.setPlayingNotes(ids ?? entry.active);
+    }
   });
 }
 
@@ -391,6 +495,9 @@ function applyScoreViewportMode() {
 
 function connectScoreViewport() {
   const scroller = scoreScroller();
+  if (scoreViewportSourceSync) {
+    EDITOR.container.addEventListener("dblclick", locateScoreSource);
+  }
   scroller.addEventListener("scroll", handleScoreViewportScroll, {passive: true});
   const changeZoom = factor => {
     const zoom = Math.max(20, Math.min(100, Math.round(scoreViewerOptions.zoom * factor)));

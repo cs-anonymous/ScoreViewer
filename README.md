@@ -17,11 +17,11 @@ python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 
 Open [ScoreViewer on port 8765](http://127.0.0.1:8765). For an SSH workspace, forward that port in VS Code. The build requires Node.js 20.19+ or 22.12+.
 
-Built-in examples include a compact Transcoda score. Open it from the library or import a local `.krn` file. ScoreViewer expands the Transcoda shorthand before editing and saves editable standard Humdrum. The editor also reads page breaks and page geometry from `!!!KERN-LAYOUT:` reference records when present.
+Built-in examples include a compact Transcoda score. Open it from the library or import a local `.krn` file. Reader's **Compact Kern notation** uses Transcoda's chord-duration shorthand and empty **kern** cells for null tokens. Editing preserves the Humdrum headers, spines, expression markings, and line numbers. ScoreViewer expands the shorthand when rendering or saving standard Humdrum. The editor also reads page breaks and page geometry from `!!!KERN-LAYOUT:` reference records.
 
-The reader opens scores in tabs and restores their position when switching back. It starts in vertical scroll mode and fits one page per row to the available width. Change **Pages per row** under **Settings → Reader** to show up to four pages side by side. Pinch on a touch screen or use a trackpad pinch or Ctrl/Command-scroll over the score to zoom. In horizontal paging mode, swipe right to advance or left to go back.
+The reader opens scores in tabs and restores their position when switching back. It starts in vertical scroll mode and fits one page per row to the available width. Change **Pages per row** in **Reader settings** to show up to four pages side by side. Pinch on a touch screen or use a trackpad pinch or Ctrl/Command-scroll over the score to zoom. In horizontal paging mode, swipe right to advance or left to go back.
 
-Scroll while paused or drag the bottom timeline to update the playback time and displayed pages. During playback, the current system stays centered. Manual scrolling keeps the audio running and the reader returns to the current system after the gesture ends. The translucent playback controls include the speed slider and the recording chooser. FluidSynth plays MIDI with the bundled TimGM SoundFont. The reader starts with Score MIDI generated from the current notation. In the recording chooser, a dataset performance can follow the score using its aligned notes. ASAP performances can use notes inferred from the dataset's beat annotations or fall back to beat-level synchronization. When a recording has insufficient alignment for the current edition, the player still offers its MIDI.
+Scroll while paused or drag the bottom timeline to update the playback time and displayed pages. During playback, a translucent cursor follows the score and the corresponding Kern row is highlighted. Double-click a musical row in the source to move the cursor and playback position there. The current system stays centered during playback. Manual scrolling keeps the audio running and the reader returns to the current system after the gesture ends. The translucent playback controls include the speed slider and the recording chooser. FluidSynth plays MIDI with the bundled TimGM SoundFont or the SoundFont uploaded to your account. The reader starts with Score MIDI generated from the current notation. In the recording chooser, a dataset performance can follow the score using its aligned notes. ASAP performances can use notes inferred from the dataset's beat annotations or fall back to beat-level synchronization. When a recording has insufficient alignment for the current edition, the player still offers its MIDI.
 
 The recording catalog reads the original performance files from the local PianoCoRe and ASAP datasets. Set `SCOREVIEWER_CATALOG` to the score-source CSV and `SCOREVIEWER_PIANOCORE_DIR` or `SCOREVIEWER_ASAP_DIR` to point to another dataset installation. The catalogue retains the source linkage when a library score is saved as a personal copy.
 
@@ -39,9 +39,15 @@ The score-first reader, nearby page controls and tag filters draw on [Piascore's
 
 ## Melody
 
-Open **Melody** and choose a Library score to see its kern engraving on a three-dimensional stage. **Original pages** uses the score's encoded pagination when available. **Single line** lays out the entire score as one continuous system. The camera follows the performance in either layout, including after a timeline seek or layout change.
+Open a Library score in Reader and click **Melody** to switch the current tab to the three-dimensional view. Both views share the tabs, recording, speed, and playhead. In Melody, the source pane is read-only. **Original pages** uses the score's encoded pagination when available. **Single line** lays out the entire score as one continuous system. The camera follows the performance in either layout, including after a timeline seek or layout change.
 
 The player starts with Score MIDI and uses the Reader's SoundFont and playback speed. Choose a linked performance to use its MIDI and alignment. MIDI without alignment is playable with a stationary score. The browser needs WebGL 2 for the 3D stage. [Melody project](https://github.com/cs-anonymous/melody)
+
+## Accounts
+
+Use the account icon to register or sign in with a username and password. Set a display name, default speed, and SoundFont there. Reader, Melody, Library, and OMR each save their settings through their own dialog. Personal scores and OMR tasks belong to the signed-in account. Guest scores and jobs belong to the browser's guest session. The built-in catalogue is shared.
+
+If this installation contains personal scores or OMR tasks created before accounts were added, create the destination account and run `python -m server.claim_legacy USERNAME` from the project directory to assign those records.
 
 ## OMR
 

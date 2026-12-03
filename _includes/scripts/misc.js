@@ -1186,7 +1186,7 @@ function showHumdrum(humdrumdata) {
 //
 
 function getTextFromEditor() {
-	let text = EDITOR.getValue();
+	let text = scoreViewerEmbedded ? scoreViewerSourceText() : EDITOR.getValue();
 	if (!text) {
 		return "";
 	}

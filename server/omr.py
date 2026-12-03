@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, StringConstraints, ValidationError
@@ -80,10 +80,12 @@ def page_details(page: sqlite3.Row) -> dict:
 
 
 class OmrJobs:
-    def __init__(self, root: Path, validate_score: Callable[[str], str], export_score: Callable):
+    def __init__(self, root: Path, validate_score: Callable[[str], str], export_score: Callable,
+                 owner_for: Callable[[Request, Response | None], str | None]):
         self.root = root
         self.validate_score = validate_score
         self.export_score = export_score
+        self.owner_for = owner_for
         self.wake = threading.Event()
         self.stop = threading.Event()
         self.router = APIRouter(prefix='/api/omr', tags=['omr'])
@@ -109,7 +111,7 @@ class OmrJobs:
         finally:
             database.close()
 
-    def start(self):
+    def prepare_database(self):
         self.root.mkdir(parents=True, exist_ok=True)
         with self.database() as db:
             db.executescript("""
@@ -122,7 +124,8 @@ class OmrJobs:
                     composer TEXT NOT NULL DEFAULT '',
                     style TEXT NOT NULL DEFAULT '',
                     error TEXT,
-                    library_id TEXT
+                    library_id TEXT,
+                    owner TEXT
                 );
                 CREATE TABLE IF NOT EXISTS pages (
                     job TEXT NOT NULL REFERENCES jobs(id),
@@ -135,6 +138,13 @@ class OmrJobs:
                     PRIMARY KEY (job, number)
                 );
             """)
+            db.execute('BEGIN IMMEDIATE')
+            if not any(column['name'] == 'owner' for column in db.execute('PRAGMA table_info(jobs)')):
+                db.execute('ALTER TABLE jobs ADD COLUMN owner TEXT')
+            db.execute('CREATE INDEX IF NOT EXISTS jobs_owner ON jobs (owner, created_at)')
+
+    def start(self):
+        self.prepare_database()
         self.stop.clear()
         self.thread = threading.Thread(target=self.run_queue, name='scoreviewer-omr', daemon=True)
         self.thread.start()
@@ -145,16 +155,16 @@ class OmrJobs:
         self.thread.join(timeout=1)
 
     @staticmethod
-    def find_job(db, key):
-        if not KEY.fullmatch(key):
+    def find_job(db, key, owner):
+        if not owner or not KEY.fullmatch(key):
             raise HTTPException(404, 'OMR task not found.')
-        job = db.execute('SELECT * FROM jobs WHERE id = ?', (key,)).fetchone()
+        job = db.execute('SELECT * FROM jobs WHERE id = ? AND owner = ?', (key, owner)).fetchone()
         if not job:
             raise HTTPException(404, 'OMR task not found.')
         return job
 
-    def find_page(self, db, key, number):
-        self.find_job(db, key)
+    def find_page(self, db, key, number, owner):
+        self.find_job(db, key, owner)
         page = db.execute('SELECT * FROM pages WHERE job = ? AND number = ?', (key, number)).fetchone()
         if not page:
             raise HTTPException(404, 'Page not found.')
@@ -162,8 +172,10 @@ class OmrJobs:
 
     @staticmethod
     def summary(job, pages):
+        info = dict(job)
+        info.pop('owner')
         return {
-            **dict(job),
+            **info,
             'total_pages': len(pages),
             'completed_pages': sum(page['status'] in ('ready', 'failed') for page in pages),
             'ready_pages': sum(bool(page['has_text']) for page in pages),
@@ -176,21 +188,25 @@ class OmrJobs:
             FROM pages WHERE job = ? ORDER BY number
         """, (key,)).fetchall()
 
-    def list_jobs(self):
+    def list_jobs(self, request: Request):
         with self.database() as db:
-            jobs = db.execute('SELECT * FROM jobs ORDER BY created_at DESC').fetchall()
+            jobs = db.execute('SELECT * FROM jobs WHERE owner = ? ORDER BY created_at DESC',
+                              (self.owner_for(request, None),)).fetchall()
             return [self.summary(job, self.page_list(db, job['id'])) for job in jobs]
 
-    def detail(self, key: str):
+    def detail(self, key: str, request: Request):
+        return self.job_details(key, self.owner_for(request, None))
+
+    def job_details(self, key, owner):
         with self.database() as db:
-            job = self.find_job(db, key)
+            job = self.find_job(db, key, owner)
             pages = self.page_list(db, key)
             return {**self.summary(job, pages), 'pages': [
                 {**dict(page), 'reviewed': bool(page['reviewed']), 'has_text': bool(page['has_text'])}
                 for page in pages
             ]}
 
-    def upload(self, file: Annotated[UploadFile, File()]):
+    def upload(self, request: Request, response: Response, file: Annotated[UploadFile, File()]):
         raw_name = (file.filename or '').replace('\\', '/').rsplit('/', 1)[-1]
         filename = re.sub(r'[\x00-\x1f\x7f]', '', raw_name).strip()
         if Path(filename).suffix.lower() not in {'.pdf', '.png', '.jpg', '.jpeg', '.webp'}:
@@ -199,6 +215,7 @@ class OmrJobs:
             raise HTTPException(422, 'The filename exceeds 250 characters.')
         if file.size and file.size > MAX_UPLOAD_BYTES:
             raise HTTPException(413, 'Uploads are limited to 50 MiB.')
+        owner = self.owner_for(request, response)
         key = uuid4().hex
         directory = self.root / key
         directory.mkdir()
@@ -213,37 +230,38 @@ class OmrJobs:
             if not size:
                 raise HTTPException(422, 'The uploaded file is empty.')
             with self.database() as db:
-                db.execute('INSERT INTO jobs (id, filename, status, created_at, title) VALUES (?, ?, ?, ?, ?)',
-                           (key, filename, 'queued', datetime.now(timezone.utc).isoformat(), Path(filename).stem))
+                db.execute('INSERT INTO jobs (id, filename, status, created_at, title, owner) VALUES (?, ?, ?, ?, ?, ?)',
+                           (key, filename, 'queued', datetime.now(timezone.utc).isoformat(), Path(filename).stem, owner))
         except Exception:
             shutil.rmtree(directory)
             raise
         self.wake.set()
-        return self.detail(key)
+        return self.job_details(key, owner)
 
-    def original(self, key: str):
+    def original(self, key: str, request: Request):
         with self.database() as db:
-            job = self.find_job(db, key)
+            job = self.find_job(db, key, self.owner_for(request, None))
         return FileResponse(self.root / key / 'source', media_type='application/octet-stream',
                             filename=job['filename'], headers={'X-Content-Type-Options': 'nosniff'})
 
-    def image(self, key: str, number: int):
+    def image(self, key: str, number: int, request: Request):
         with self.database() as db:
-            self.find_page(db, key, number)
+            self.find_page(db, key, number, self.owner_for(request, None))
         return FileResponse(self.root / key / f'page-{number}.png', media_type='image/png')
 
-    def page(self, key: str, number: int):
+    def page(self, key: str, number: int, request: Request):
         with self.database() as db:
-            return page_details(self.find_page(db, key, number))
+            return page_details(self.find_page(db, key, number, self.owner_for(request, None)))
 
-    def save(self, key: str, number: int, correction: PageCorrection):
+    def save(self, key: str, number: int, correction: PageCorrection, request: Request):
         try:
             text = self.validate_score(correction.text)
         except ValidationError as exc:
             raise HTTPException(422, exc.errors()[0]['msg']) from exc
+        owner = self.owner_for(request, None)
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
-            page = self.find_page(db, key, number)
+            page = self.find_page(db, key, number, owner)
             if page['status'] not in ('ready', 'failed'):
                 raise HTTPException(409, 'Wait until this page finishes conversion.')
             if correction.revision != page_details(page)['revision']:
@@ -251,23 +269,25 @@ class OmrJobs:
             db.execute('UPDATE pages SET draft = ?, reviewed = ?, status = ?, error = NULL WHERE job = ? AND number = ?',
                        (text, correction.reviewed, 'ready', key, number))
             self.update_job_status(db, key)
-            return page_details(self.find_page(db, key, number))
+            return page_details(self.find_page(db, key, number, owner))
 
-    def retry(self, key: str):
+    def retry(self, key: str, request: Request):
+        owner = self.owner_for(request, None)
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
-            job = self.find_job(db, key)
+            job = self.find_job(db, key, owner)
             if job['status'] != 'failed':
                 raise HTTPException(409, 'Only failed tasks can be retried.')
             db.execute("UPDATE pages SET status = 'queued', error = NULL WHERE job = ? AND status = 'failed'", (key,))
             db.execute("UPDATE jobs SET status = 'queued', error = NULL WHERE id = ?", (key,))
         self.wake.set()
-        return self.detail(key)
+        return self.job_details(key, owner)
 
-    def export(self, key: str, metadata: ExportScore):
+    def export(self, key: str, metadata: ExportScore, request: Request):
+        owner = self.owner_for(request, None)
         # Serialize repeated exports without locking the database during Verovio preparation.
         with self.database() as db:
-            self.find_job(db, key)
+            self.find_job(db, key, owner)
         with FileLock(self.root / key / 'export.lock'):
             with self.database() as db:
                 pages = db.execute('SELECT * FROM pages WHERE job = ? ORDER BY number', (key,)).fetchall()
@@ -283,7 +303,7 @@ class OmrJobs:
                 raise HTTPException(422, str(exc)) from exc
             labels = metadata.model_dump()
             snapshot = hashlib.sha256(json.dumps([key, labels, combined]).encode()).hexdigest()[:32]
-            score = self.export_score(snapshot, labels, combined)
+            score = self.export_score(snapshot, labels, combined, owner)
             with self.database() as db:
                 db.execute('UPDATE jobs SET library_id = ?, title = ?, composer = ?, style = ? WHERE id = ?',
                            (score['id'], metadata.title, metadata.composer, metadata.style, key))

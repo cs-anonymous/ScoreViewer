@@ -171,3 +171,21 @@ body.scoreviewer-embedded,
 	stroke: #367d75;
 }
 
+.scoreviewer-playback-cursor {
+	fill: #3b82f6;
+	fill-opacity: .28;
+	stroke: none;
+	pointer-events: none;
+}
+
+.ace_marker-layer .scoreviewer-source-cursor {
+	position: absolute;
+	background: rgb(37 85 152 / 24%);
+	box-shadow: inset 3px 0 #255598;
+	pointer-events: none;
+}
+
+.scoreviewer-compact-source #input .ace_invalid.ace_tab {
+	background-color: transparent;
+}
+

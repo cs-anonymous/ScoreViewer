@@ -1,20 +1,50 @@
 const scoreViewerParams = new URLSearchParams(window.location.search);
 const scoreViewerEmbedded = scoreViewerParams.get("scoreviewer") === "1";
 const scoreViewerMelody = scoreViewerEmbedded && scoreViewerParams.get("workspace") === "melody";
+const scoreViewportSourceSync = scoreViewerEmbedded && [null, "reader"].includes(scoreViewerParams.get("workspace"));
 let updatingScoreViewerSource = false;
-const scoreViewerOptions = {breaks: "source", zoom: 42, readingMode: "scroll", pagesPerRow: 1};
+const scoreViewerOptions = {breaks: "source", zoom: 42, readingMode: "scroll", pagesPerRow: 1, compactSource: false};
 let scoreViewerPage = {page: 0, pages: 0};
 let scoreViewerRender = Promise.resolve(false);
 let scoreViewerRenderVersion = 0;
 let scoreViewerRenderError = "";
 let melodyScoreVersion = 0;
 let melodyScore = Promise.resolve(null);
+let compactEditorText;
+let standardEditorText;
 
 function normalizeScoreViewerSource(text) {
   const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const first = source.split("\n").find(line => line.trim() && !line.startsWith("!"));
   if (!first || !first.split("\t").every(field => /^\*clef\S+$/.test(field))) return source;
   return ScoreViewerTranscoda.prepareHumdrum(source, "transcoda").text;
+}
+
+function scoreViewerSourceText() {
+  const text = EDITOR.getValue();
+  if (!scoreViewerOptions.compactSource) return text;
+  if (text !== compactEditorText) {
+    compactEditorText = text;
+    standardEditorText = ScoreViewerTranscoda.expandNotation(text);
+  }
+  return standardEditorText;
+}
+
+function scoreViewerSourceLine(row) {
+  if (!scoreViewerOptions.compactSource) return EDITOR.session.getLine(row);
+  return scoreViewerSourceText().split("\n")[row] ?? "";
+}
+
+function writeScoreViewerSource(text, row) {
+  const source = scoreViewerOptions.compactSource ? ScoreViewerTranscoda.compactNotation(text) : text;
+  updatingScoreViewerSource = true;
+  try {
+    EDITOR.setValue(source, -1);
+    EDITOR.session.getUndoManager().reset();
+    if (row !== undefined) EDITOR.gotoLine(row + 1);
+  } finally {
+    updatingScoreViewerSource = false;
+  }
 }
 
 function emitScoreViewerMessage(type, payload = {}) {
@@ -46,12 +76,14 @@ function clearScoreViewerRender() {
   scoreViewerRenderVersion++;
   scoreViewerRender = Promise.resolve(false);
   setScoreViewportPlaybackFollowing(false);
+  clearScoreViewportCursor();
   document.querySelector("#output").replaceChildren();
   scoreViewport.items = [];
   scoreViewport.timed = [];
   scoreViewport.timemap = Promise.resolve([]);
   scoreViewport.pendingFollow = null;
   scoreViewport.timelines.clear();
+  scoreViewport.sourcePositions.clear();
   document.body.classList.remove("invalid");
   reportScoreViewerRender({page: 0, pages: 0});
 }
@@ -80,7 +112,7 @@ function setScoreViewerTags(tags) {
     EDITOR.endOperation();
   }
   scoreViewerEditorChanged();
-  return EDITOR.getValue();
+  return scoreViewerSourceText();
 }
 
 function connectScoreViewer() {
@@ -97,7 +129,9 @@ function connectScoreViewer() {
       melodyScore = prepareMelodyScore(text, mode);
       return melodyScore;
     },
-    getText: () => EDITOR.getValue(),
+    getText: scoreViewerSourceText,
+    getSourceText: () => EDITOR.getValue(),
+    formatSource: ScoreViewerTranscoda.compactNotation,
     open(text, {normalize = true} = {}) {
       const source = normalize ? normalizeScoreViewerSource(text) : text;
       if (typeof midiPlayer_progress !== "undefined" && midiPlayer_progress) stop();
@@ -105,21 +139,16 @@ function connectScoreViewer() {
       ShowingIndex = false;
       CursorNote = null;
       RestoreCursorNote = null;
-      updatingScoreViewerSource = true;
-      try {
-        EDITOR.setValue(source, -1);
-        EDITOR.session.getUndoManager().reset();
-      } finally {
-        updatingScoreViewerSource = false;
-      }
+      writeScoreViewerSource(source);
       updateEditorMode();
       setScoreViewportPlaybackFollowing(false);
+      clearScoreViewportCursor();
       scoreViewport.pendingFollow = null;
       scoreViewport.milliseconds = 0;
       vrvWorker.page = 1;
       document.querySelector("#output-container").scrollTop = 0;
       displayNotation(1, true);
-      return EDITOR.getValue();
+      return scoreViewerSourceText();
     },
     setTags: setScoreViewerTags,
     getMidi: () => scoreViewerMelody
@@ -147,9 +176,16 @@ function connectScoreViewer() {
         return {...scoreViewerPage};
       });
     }),
-    setOptions({showSource, sourceOnly, breaks, zoom, readingMode, pagesPerRow, paper, fontSize, editorFontSize} = {}) {
+    setOptions({showSource, sourceOnly, compactSource, breaks, zoom, readingMode, pagesPerRow, paper, fontSize, editorFontSize} = {}) {
       let changed = false;
       let viewportChanged = false;
+      if (scoreViewerEmbedded && typeof compactSource === "boolean" && compactSource !== scoreViewerOptions.compactSource) {
+        const text = scoreViewerSourceText();
+        const {row} = EDITOR.getCursorPosition();
+        scoreViewerOptions.compactSource = compactSource;
+        document.body.classList.toggle("scoreviewer-compact-source", compactSource);
+        writeScoreViewerSource(text, row);
+      }
       if (scoreViewerEmbedded && typeof sourceOnly === "boolean") {
         document.body.classList.toggle("scoreviewer-source-only", sourceOnly);
       }
@@ -205,12 +241,7 @@ function scoreViewerEditorChanged() {
   try {
     const normalized = normalizeScoreViewerSource(source);
     if (normalized !== source) {
-      updatingScoreViewerSource = true;
-      try {
-        EDITOR.setValue(normalized, -1);
-      } finally {
-        updatingScoreViewerSource = false;
-      }
+      writeScoreViewerSource(normalized);
     }
   } catch {
     // Keep incomplete Transcoda text editable while the user repairs it.

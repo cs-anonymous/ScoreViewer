@@ -79,7 +79,17 @@ button:not(:disabled):hover, .app-header nav a:hover, .icon-button:hover { filte
 .add-tab { flex-shrink: 0; min-height: 25px; min-width: 25px; padding: .2rem; }
 .score-stage { flex: 1; min-height: 0; position: relative; background: white; overflow: hidden; }
 .score-stage iframe { width: 100%; height: 100%; display: block; border: 0; }
+.score-stage .reader-engine-background { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 .empty-stage iframe { visibility: hidden; }
+.melody-mode:not(.empty-stage) { background: #000; }
+.melody-workspace { position: absolute; inset: 0; display: flex; }
+.melody-source {
+  width: min(36%, 28rem); min-width: 0; resize: none; border: 0; border-right: 1px solid var(--line);
+  border-radius: 0; padding: .65rem .75rem 4rem; background: #f8faff; color: #26374d;
+  font: 11px/1.55 Menlo, 'DejaVu Sans Mono', monospace;
+}
+.page-settings-dialog .setting-row input { width: auto; }
+.page-settings-dialog .setting-row input.switch { width: 40px; }
 .reader-empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; gap: 1.1rem; padding: 1rem; }
 .empty-icon { display: grid; place-items: center; width: 74px; height: 74px; border-radius: 25px; color: var(--accent); background: #f8fbff; border: 1px solid #d5e2f8; }
 .reader-empty h1 { font-size: clamp(1.35rem, 2vw, 1.85rem); letter-spacing: -.035em; }
@@ -203,6 +213,7 @@ dialog p[role=alert] { color: #853b20; }
   .library-panel-heading { flex-wrap: wrap; }
   .search-field { width: 100%; }
   .top-actions .icon-button { min-width: 31px; padding: .22rem; }
+  .top-actions .score-shortcut { display: none; }
   .reader-controls { bottom: max(40px, calc(env(safe-area-inset-bottom) + 25px)); }
   .timeline-labels { right: 7px; bottom: 12px; gap: .28rem; padding-inline: .37rem; font-size: .70rem; }
   .page-display { padding-left: .28rem; }
@@ -215,6 +226,9 @@ dialog p[role=alert] { color: #853b20; }
   .reader-app .brand { font-size: 0; gap: 0; }
   .reader-app .app-header { gap: .28rem; padding-inline: .45rem; }
   .reader-app .app-header nav a { gap: .16rem; }
+  .view-toggle span { display: none; }
+  .melody-workspace { flex-direction: column; }
+  .melody-source { width: 100%; height: min(29%, 11rem); flex-shrink: 0; padding-bottom: .65rem; border-right: 0; border-bottom: 1px solid var(--line); }
   .inline-control input[type=range] { width: min(25vw, 7rem); }
   .setting-row { flex-wrap: wrap; }
   .tree-tags { display: none; }

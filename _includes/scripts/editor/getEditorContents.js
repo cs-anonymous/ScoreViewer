@@ -16,7 +16,7 @@
 function getEditorContents(line, field) {
 	var token = "";
 
-	var linecontent = EDITOR.session.getLine(line-1);
+	var linecontent = scoreViewerSourceLine(line - 1);
 
 	var col = 0;
 	if (field > 1) {
