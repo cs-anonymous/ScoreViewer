@@ -66,6 +66,11 @@ class ProjectReviews:
     def score_pages(db, key):
         return db.execute('SELECT * FROM pages WHERE job = ? ORDER BY number', (key,)).fetchall()
 
+    def record_activity(self, db, key, owner, message, number=None):
+        store = self.jobs.chat.store
+        thread = store.ensure_project_thread(db, Context(owner, key, number or 1, None))
+        store.record_project_activity(db, thread, message, number)
+
     def start(self, key, owner, prompt):
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -84,6 +89,7 @@ class ProjectReviews:
             db.executemany('INSERT INTO project_review_pages (job,number,revision) VALUES (?,?,?)', (
                 (key, page['number'], self.page_details(page)['revision']) for page in pages
             ))
+            self.record_activity(db, key, owner, f'已提交 {len(pages)} 页，等待逐页对照原谱。')
         self.jobs.wake.set()
         with self.jobs.database() as db:
             return self.summary(db, key)
@@ -100,13 +106,15 @@ class ProjectReviews:
                 WHERE job=? AND number=? AND status='failed'
             """, ((self.page_details(page)['revision'], key, page['number']) for page in self.score_pages(db, key)))
             db.execute("UPDATE project_reviews SET status='queued' WHERE job=?", (key,))
+            self.record_activity(db, key, owner, '已恢复校订，继续处理剩余页面。')
         self.jobs.wake.set()
 
     def discard(self, key, owner):
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
             self.jobs.find_job(db, key, owner)
-            db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
+            if db.execute('DELETE FROM project_reviews WHERE job=?', (key,)).rowcount:
+                self.record_activity(db, key, owner, '已撤回本轮项目校订。')
 
     def apply(self, key, owner):
         with self.jobs.database() as db:
@@ -116,23 +124,29 @@ class ProjectReviews:
             if not run or run['status'] != 'ready':
                 raise HTTPException(409, 'Wait for the review of all pages to finish.')
             by_number = {page['number']: page for page in self.score_pages(db, key)}
-            changes = db.execute("""
-                SELECT number, revision, kern FROM project_review_pages
-                WHERE job = ? AND status = 'changed' ORDER BY number
+            results = db.execute("""
+                SELECT number, revision, kern, message FROM project_review_pages
+                WHERE job = ? AND status IN ('changed', 'unchanged') ORDER BY number
             """, (key,)).fetchall()
-            for change in changes:
-                page = by_number[change['number']]
-                if page['status'] != 'ready' or self.page_details(page)['revision'] != change['revision']:
-                    raise HTTPException(409, f"Page {change['number']} changed after review began. Restart the project review to include the latest draft.")
-            db.executemany('UPDATE pages SET draft=?, reviewed=0 WHERE job=? AND number=?',
-                           ((change['kern'], key, change['number']) for change in changes))
+            changed = 0
+            for result in results:
+                page = by_number[result['number']]
+                if page['status'] != 'ready' or self.page_details(page)['revision'] != result['revision']:
+                    raise HTTPException(409, f"Page {result['number']} changed after review began. Restart the project review to include the latest draft.")
+                if result['kern'] is not None:
+                    db.execute('UPDATE pages SET draft=?, reviewed=0 WHERE job=? AND number=?',
+                               (result['kern'], key, result['number']))
+                    changed += 1
+                db.execute('UPDATE pages SET proofreading_note=? WHERE job=? AND number=?',
+                           (result['message'], key, result['number']))
             db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
+            self.record_activity(db, key, owner, f'已应用 {changed} 页的改动，保存了 {len(results)} 页的校订说明。')
 
     def process_next(self):
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
             entry = db.execute("""
-                SELECT p.rowid AS work_id, p.job, p.number, p.revision, r.prompt, r.id AS run_id, j.owner
+                SELECT p.rowid AS work_id, p.job, p.number, p.revision, p.status, r.prompt, r.id AS run_id, j.owner
                 FROM project_review_pages p JOIN project_reviews r ON r.job=p.job
                 JOIN jobs j ON j.id=p.job
                 WHERE r.status IN ('queued','running') AND p.status IN ('queued','running')
@@ -142,6 +156,8 @@ class ProjectReviews:
                 return False
             db.execute("UPDATE project_reviews SET status='running' WHERE job=?", (entry['job'],))
             db.execute("UPDATE project_review_pages SET status='running' WHERE rowid=?", (entry['work_id'],))
+            if entry['status'] == 'queued':
+                self.record_activity(db, entry['job'], entry['owner'], '正在对照原谱与 Kern。', entry['number'])
             page = db.execute('SELECT * FROM pages WHERE job=? AND number=?',
                               (entry['job'], entry['number'])).fetchone()
         details = self.page_details(page)
@@ -167,7 +183,6 @@ class ProjectReviews:
         except Exception:
             LOG.exception('Project review failed for %s page %s', entry['job'], entry['number'])
             message, status = 'Could not review this page.', 'failed'
-        thread = self.jobs.chat.store.project_thread(Context(entry['owner'], entry['job'], entry['number'], None))
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
             result = db.execute("""
@@ -176,11 +191,19 @@ class ProjectReviews:
                 AND EXISTS (SELECT 1 FROM project_reviews WHERE job=? AND id=?)
             """, (status, base, kern, message, entry['work_id'], entry['job'], entry['number'], entry['job'], entry['run_id']))
             if result.rowcount:
-                self.jobs.chat.store.record_project_result(db, thread, entry['run_id'], entry['number'], message)
-                statuses = {row['status'] for row in db.execute(
+                label = {'changed': '已生成修改', 'unchanged': '校订完成，无改动', 'failed': '校订失败'}[status]
+                self.record_activity(db, entry['job'], entry['owner'], f'{label} · {message}', entry['number'])
+                statuses = [row['status'] for row in db.execute(
                     'SELECT status FROM project_review_pages WHERE job=?', (entry['job'],)
-                )}
-                if pause or not statuses & ACTIVE:
+                )]
+                if pause or not ACTIVE.intersection(statuses):
                     final = 'failed' if 'failed' in statuses else 'ready'
                     db.execute('UPDATE project_reviews SET status=? WHERE job=?', (final, entry['job']))
+                    done = statuses.count('changed') + statuses.count('unchanged')
+                    progress = f'已校订 {done}/{len(statuses)} 页'
+                    if final == 'failed':
+                        outcome = f'{progress}。任务已暂停，恢复后将继续处理。'
+                    else:
+                        outcome = f'{progress}。{statuses.count("changed")} 页有改动，可应用到整个项目。'
+                    self.record_activity(db, entry['job'], entry['owner'], outcome)
         return True

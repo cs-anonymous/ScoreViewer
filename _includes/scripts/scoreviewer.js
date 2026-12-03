@@ -219,6 +219,16 @@ function connectScoreViewer() {
       : withRenderedScore(() => vrvWorker.execute("getPerformanceScoreNotes", [])),
     getElementsAtTime: milliseconds => withRenderedScore(() => vrvWorker.getElementsAtTime(milliseconds)),
     getPage: () => ({...scoreViewerPage}),
+    setOmrKernWidth(percent) {
+      if (!scoreViewerOmr || !Number.isFinite(percent)) return;
+      const width = Math.max(0, Math.min(70, percent));
+      document.body.style.setProperty("--omr-kern-width", width + "%");
+      const input = document.querySelector("#input");
+      input.inert = width === 0;
+      input.style.visibility = width === 0 ? "hidden" : "";
+      if (width > 0) EDITOR.resize();
+      updateScoreViewportSizes();
+    },
     followTime: followScoreViewport,
     setPlaybackFollowing: setScoreViewportPlaybackFollowing,
     goToPage: (page, {notifyPosition = true} = {}) => withRenderedScore(() => {

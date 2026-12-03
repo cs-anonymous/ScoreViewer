@@ -3,6 +3,7 @@
 import json
 import hashlib
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -112,16 +113,19 @@ class ChatStore(Store[Context]):
     def project_thread(self, context):
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute("""
-                SELECT metadata FROM omr_chat_threads WHERE owner=? AND job=? AND page=?
-                ORDER BY position DESC LIMIT 1
-            """, context.scope).fetchone()
-            if row:
-                return ThreadMetadata.model_validate_json(row['metadata'])
-            thread = ThreadMetadata(id=self.generate_thread_id(context), created_at=datetime.now(timezone.utc))
-            db.execute('INSERT INTO omr_chat_threads (owner, job, page, id, metadata) VALUES (?,?,?,?,?)',
-                       (*context.scope, thread.id, thread.model_dump_json()))
-            return thread
+            return self.ensure_project_thread(db, context)
+
+    def ensure_project_thread(self, db, context):
+        row = db.execute("""
+            SELECT metadata FROM omr_chat_threads WHERE owner=? AND job=? AND page=?
+            ORDER BY position DESC LIMIT 1
+        """, context.scope).fetchone()
+        if row:
+            return ThreadMetadata.model_validate_json(row['metadata'])
+        thread = ThreadMetadata(id=self.generate_thread_id(context), created_at=datetime.now(timezone.utc))
+        db.execute('INSERT INTO omr_chat_threads (owner, job, page, id, metadata) VALUES (?,?,?,?,?)',
+                   (*context.scope, thread.id, thread.model_dump_json()))
+        return thread
 
     def clear_suggestion(self, context, suggestion_id):
         with self.database() as db:
@@ -177,16 +181,20 @@ class ChatStore(Store[Context]):
                 text = '\n'.join(part.text for part in item.content if isinstance(part, UserMessageTextContent))
                 messages.append({'id': item.id, 'role': 'user', 'text': text})
             elif isinstance(item, AssistantMessageItem):
-                messages.append({'id': item.id, 'role': 'assistant', 'text': '\n'.join(part.text for part in item.content)})
+                text = '\n'.join(part.text for part in item.content)
+                if text == 'Project review queued. Follow the page-by-page progress above the score.':
+                    text = '校订任务已提交，等待处理。'
+                page = re.match(r'^Page (\d+) · ', text)
+                messages.append({'id': item.id, 'role': 'assistant', 'text': text,
+                                 'page': int(page[1]) if page else None})
         return messages
 
-    def record_project_result(self, db, thread, run_id, number, message):
-        item = AssistantMessageItem(id=f'msg_{run_id}_{number}', thread_id=thread.id, created_at=datetime.now(timezone.utc),
-                                    content=[AssistantMessageContent(text=f'Page {number} · {message}')])
-        db.execute("""
-            INSERT INTO omr_chat_items (thread, id, item) VALUES (?,?,?)
-            ON CONFLICT(thread, id) DO UPDATE SET item=excluded.item
-        """, (thread.id, item.id, item.model_dump_json()))
+    def record_project_activity(self, db, thread, message, number=None):
+        text = f'Page {number} · {message}' if number is not None else message
+        item = AssistantMessageItem(id=f'msg_{uuid4().hex}', thread_id=thread.id, created_at=datetime.now(timezone.utc),
+                                    content=[AssistantMessageContent(text=text)])
+        db.execute('INSERT INTO omr_chat_items (thread, id, item) VALUES (?,?,?)',
+                   (thread.id, item.id, item.model_dump_json()))
 
     async def save_thread(self, thread, context):
         with self.database() as db:
@@ -351,11 +359,6 @@ class OmrChat(ChatKitServer[Context]):
             except ValidationError:
                 yield ErrorEvent(message='Enter a request of 1–4,000 characters.')
                 return
-            yield ThreadItemDoneEvent(item=AssistantMessageItem(
-                id=self.store.generate_item_id('message', thread, context),
-                thread_id=thread.id, created_at=datetime.now(timezone.utc),
-                content=[AssistantMessageContent(text='Project review queued. Follow the page-by-page progress above the score.')],
-            ))
             return
         if not context.kern:
             yield ErrorEvent(message='Open a page with editable Kern to start.')
@@ -391,7 +394,7 @@ class OmrChat(ChatKitServer[Context]):
             yield ErrorEvent(message='Use a question of 1–4,000 characters and a valid Kern page.')
             return
 
-        suggestion = {'kern': reply.kern, 'base': context.kern, 'id': uuid4().hex} if reply.kern and reply.kern != normalized else None
+        suggestion = {'kern': reply.kern, 'base': context.kern, 'id': uuid4().hex, 'message': reply.message} if reply.kern and reply.kern != normalized else None
         if suggestion or context.automatic:
             await run_in_threadpool(self.store.save_review, thread.id, context, suggestion)
         message = reply.message

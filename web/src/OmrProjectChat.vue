@@ -6,7 +6,7 @@ const props = defineProps({
   endpoint: String, pageNumber: Number, prompt: String, text: String, ready: Boolean,
   dirty: Boolean, busy: Boolean, preview: Object, review: Object,
 })
-const emit = defineEmits(['preview', 'decide', 'response'])
+const emit = defineEmits(['preview', 'decide', 'response', 'select-page'])
 const visible = ref(false)
 const input = ref(props.prompt)
 const scope = ref('project')
@@ -102,7 +102,7 @@ defineExpose({ open })
 watch([() => props.endpoint, () => props.ready], () => {
   void readState()
 }, { immediate: true })
-watch(() => props.review?.pages.map(page => page.status).join(','), () => {
+watch(() => props.review && [props.review.status, ...props.review.pages.map(page => page.status)].join(','), () => {
   if (visible.value) void readState()
 })
 </script>
@@ -122,7 +122,9 @@ watch(() => props.review?.pages.map(page => page.status).join(','), () => {
         <button type="button" class="icon-button" aria-label="Close assistant" @click="visible = false"><X :size="18" /></button>
       </header>
       <div ref="transcript" class="omr-chat-history" role="log" aria-label="Review conversation">
-        <p v-for="message in state?.messages" :key="message.id" :data-role="message.role">{{ message.text }}</p>
+        <p v-for="message in state?.messages" :key="message.id" :data-role="message.role"><button
+            v-if="message.page" type="button" class="text-button" :disabled="busy"
+            @click="emit('select-page', message.page)">Page {{ message.page }}</button>{{ message.page ? message.text.slice(('Page ' + message.page).length) : message.text }}</p>
         <p v-if="sending" role="status">Sending request…</p>
       </div>
       <form class="omr-chat-form" @submit.prevent="send">

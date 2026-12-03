@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, Response
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field, PositiveInt, StringConstraints, ValidationError
 
-from .omr_assistant import available
+from .omr_assistant import ChatText, available
 from .omr_chat import ChatRequest, ChatStore, Context, OmrChat, ReviewDecision, domain_key
 from .omr_engine import recognize_pages, stage_source
 from .omr_kern import combine_pages
@@ -40,6 +40,7 @@ class PageCorrection(BaseModel):
     text: Annotated[str, StringConstraints(min_length=1, max_length=MAX_KERN_BYTES)]
     reviewed: bool = False
     revision: Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{64}$')]
+    proofreading_note: ChatText | None = None
 
 
 class ExportScore(BaseModel):
@@ -89,7 +90,8 @@ def page_details(page: sqlite3.Row) -> dict:
     header = next((line for line in text.lstrip('\ufeff').splitlines()
                    if line.strip() and not line.startswith('!')), '')
     return {'text': text, 'generated': page['generated'], 'reviewed': bool(page['reviewed']),
-            'revision': revision, 'standard': '**kern' in header.split('\t')}
+            'revision': revision, 'standard': '**kern' in header.split('\t'),
+            'proofreading_note': page['proofreading_note']}
 
 
 class OmrJobs:
@@ -159,12 +161,15 @@ class OmrJobs:
                     generated TEXT,
                     draft TEXT,
                     reviewed INTEGER NOT NULL DEFAULT 0,
+                    proofreading_note TEXT,
                     PRIMARY KEY (job, number)
                 );
             """)
             db.execute('BEGIN IMMEDIATE')
             if not any(column['name'] == 'owner' for column in db.execute('PRAGMA table_info(jobs)')):
                 db.execute('ALTER TABLE jobs ADD COLUMN owner TEXT')
+            if not any(column['name'] == 'proofreading_note' for column in db.execute('PRAGMA table_info(pages)')):
+                db.execute('ALTER TABLE pages ADD COLUMN proofreading_note TEXT')
             db.execute('CREATE INDEX IF NOT EXISTS jobs_owner ON jobs (owner, created_at)')
         with self.database() as db:
             self.chat.store.prepare(db)
@@ -322,8 +327,12 @@ class OmrJobs:
                 messages.append({'id': 'review-prompt', 'role': 'user', 'text': review['prompt']})
             for page in review['pages']:
                 text = f"Page {page['number']} · {page['message']}"
-                if page['message'] and text not in existing:
-                    messages.append({'id': f"review-page-{page['number']}", 'role': 'assistant', 'text': text})
+                if page['message'] and text not in existing and not any(
+                    entry.get('page') == page['number'] and entry['text'].endswith(' · ' + page['message'])
+                    for entry in messages
+                ):
+                    messages.append({'id': f"review-page-{page['number']}", 'role': 'assistant', 'text': text,
+                                     'page': page['number']})
         return {'available': True, **state, 'messages': messages}
 
     def chat_decision(self, key: str, number: int, decision: ReviewDecision, request: Request):
@@ -380,8 +389,10 @@ class OmrJobs:
                 raise HTTPException(409, 'Wait until this page finishes conversion.')
             if correction.revision != page_details(page)['revision']:
                 raise HTTPException(409, 'This page changed after it was opened. Reload before saving.')
-            db.execute('UPDATE pages SET draft = ?, reviewed = ?, status = ?, error = NULL WHERE job = ? AND number = ?',
-                       (text, correction.reviewed, 'ready', key, number))
+            db.execute("""
+                UPDATE pages SET draft=?, reviewed=?, status='ready', error=NULL,
+                    proofreading_note=COALESCE(?, proofreading_note) WHERE job=? AND number=?
+            """, (text, correction.reviewed, correction.proofreading_note, key, number))
             self.update_job_status(db, key)
             return page_details(self.find_page(db, key, number, owner))
 
@@ -402,8 +413,10 @@ class OmrJobs:
                 page = self.find_page(db, key, draft.number, owner)
                 if page['status'] not in ('ready', 'failed') or page_details(page)['revision'] != draft.revision:
                     raise HTTPException(409, f'Page {draft.number} changed on the server. Your drafts are still open.')
-                db.execute("UPDATE pages SET draft=?, reviewed=?, status='ready', error=NULL WHERE job=? AND number=?",
-                           (text, draft.reviewed, key, draft.number))
+                db.execute("""
+                    UPDATE pages SET draft=?, reviewed=?, status='ready', error=NULL,
+                        proofreading_note=COALESCE(?, proofreading_note) WHERE job=? AND number=?
+                """, (text, draft.reviewed, draft.proofreading_note, key, draft.number))
             self.update_job_status(db, key)
             return {'pages': {draft.number: page_details(self.find_page(db, key, draft.number, owner)) for draft, _ in prepared}}
 

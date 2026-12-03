@@ -147,7 +147,8 @@ body.scoreviewer-embedded,
 }
 
 .scoreviewer-omr #input {
-	width: 43% !important;
+	width: var(--omr-kern-width, 33.3333%) !important;
+	margin-right: 0;
 }
 
 .scoreviewer-omr #splitter {
@@ -155,7 +156,7 @@ body.scoreviewer-embedded,
 }
 
 .scoreviewer-omr #output-container {
-	left: 43% !important;
+	left: var(--omr-kern-width, 33.3333%) !important;
 	border-left: 1px solid #dce3ed;
 }
 

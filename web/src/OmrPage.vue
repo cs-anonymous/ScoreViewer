@@ -42,6 +42,9 @@ const pageProblem = ref('')
 const exportProblem = ref('')
 const picker = ref(null)
 const editor = ref(null)
+const resultPane = ref(null)
+const defaultKernWidth = 100 / 3
+const kernWidth = ref(defaultKernWidth)
 const assistant = ref(null)
 const agentPreview = ref(null)
 const projectProblem = ref('')
@@ -75,6 +78,9 @@ const projectDone = computed(() => projectReview.value?.pages.filter(item => ['c
 const projectChanges = computed(() => projectReview.value?.pages.filter(item => item.status === 'changed').length ?? 0)
 const projectFailure = computed(() => projectPage.value?.status === 'failed' ? projectPage.value :
   projectReview.value?.pages.find(item => item.status === 'failed'))
+const reviewingPage = computed(() => projectReview.value?.pages.find(item => item.status === 'running'))
+const proofreadingNote = computed(() => projectPage.value?.message || agentPreview.value?.message ||
+  drafts.value.get(selectedPage.value)?.proofreading_note || page.value?.proofreading_note)
 const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Changes available', unchanged: 'No changes', failed: 'Review needs attention' }
 const dirty = computed(() => text.value !== baseline.value)
 const projectDirty = computed(() => drafts.value.size > 0 || dirty.value)
@@ -113,11 +119,13 @@ function syncSource() {
   rememberDraft()
 }
 
-function rememberDraft() {
+function rememberDraft(note = drafts.value.get(selectedPage.value)?.proofreading_note) {
   if (!page.value || agentPreview.value) return
   if (dirty.value) {
     const previous = drafts.value.get(selectedPage.value)
-    drafts.value.set(selectedPage.value, { text: text.value, revision: previous?.revision ?? page.value.revision })
+    drafts.value.set(selectedPage.value, {
+      text: text.value, revision: previous?.revision ?? page.value.revision, proofreading_note: note,
+    })
   } else {
     drafts.value.delete(selectedPage.value)
   }
@@ -238,6 +246,7 @@ watch(() => props.taskId, () => {
   resetPage()
   selectedPage.value = 1
   originalExpanded.value = false
+  kernWidth.value = defaultKernWidth
   void refresh()
 }, { immediate: true })
 
@@ -288,7 +297,36 @@ function configureViewer() {
     showSource: true,
     breaks: 'source', zoom: 42, pagesPerRow: 1, paper: 'light',
   })
+  viewer.setOmrKernWidth?.(kernWidth.value)
 }
+
+function resizeKern(event) {
+  const bounds = resultPane.value?.getBoundingClientRect()
+  if (!bounds?.width) return
+  const width = (event.clientX - bounds.left) / bounds.width * 100
+  kernWidth.value = width < 4 ? 0 : Math.min(70, width)
+}
+
+function startKernResize(event) {
+  if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId)
+}
+
+function moveKernResize(event) {
+  if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeKern(event)
+}
+
+function resizeKernWithKeyboard(event) {
+  const widths = {
+    ArrowLeft: kernWidth.value - 5, ArrowRight: kernWidth.value + 5, Home: 0, End: 70,
+  }
+  if (!Object.hasOwn(widths, event.key)) return
+  event.preventDefault()
+  kernWidth.value = Math.max(0, Math.min(70, widths[event.key]))
+}
+
+watch(kernWidth, width => {
+  editor.value?.contentWindow?.ScoreViewer?.setOmrKernWidth?.(width)
+})
 
 function checkViewer() {
   if (!editor.value?.contentWindow?.ScoreViewer || previewReady.value) return
@@ -344,6 +382,7 @@ async function savePage(markReviewed) {
   syncSource()
   if (!page.value || agentPreview.value || pendingAction.value || (markReviewed ? !reviewable.value : !dirty.value)) return
   const savingPage = page.value
+  const draft = drafts.value.get(selectedPage.value)
   const url = pageUrl.value
   const snapshot = text.value
   pendingAction.value = markReviewed ? 'review' : 'save'
@@ -351,7 +390,8 @@ async function savePage(markReviewed) {
   pageProblem.value = ''
   try {
     const result = await request(url, json('PUT', {
-      text: snapshot, reviewed: markReviewed, revision: drafts.value.get(selectedPage.value)?.revision ?? savingPage.revision,
+      text: snapshot, reviewed: markReviewed, revision: draft?.revision ?? savingPage.revision,
+      proofreading_note: draft?.proofreading_note,
     }))
     if (page.value !== savingPage) return
     page.value = result
@@ -410,7 +450,7 @@ function restoreRecognition() {
   text.value = page.value.generated
   saved.value = ''
   renderCurrent()
-  rememberDraft()
+  rememberDraft(null)
 }
 
 function previewAgentDraft(review) {
@@ -464,7 +504,7 @@ function decideAgentDraft(accept) {
   text.value = accept ? review.kern : review.base
   saved.value = ''
   renderCurrent()
-  rememberDraft()
+  rememberDraft(accept ? review.message : undefined)
 }
 
 function pageColor(item) {
@@ -641,7 +681,13 @@ onBeforeUnmount(() => {
       <section v-if="projectReview" class="omr-project-review" aria-label="Project review">
         <div>
           <strong>Project review</strong>
-          <p role="status">{{ projectDone }} / {{ task.total_pages }} pages reviewed · {{ projectChanges }} with changes<span v-if="projectActive"> · Reviewing</span></p>
+          <p role="status">
+            {{ projectDone }} / {{ task.total_pages }} pages reviewed · {{ projectChanges }} with changes
+            <span v-if="reviewingPage"> · Comparing page {{ reviewingPage.number }} with the original</span>
+            <span v-else-if="projectActive"> · Waiting for the next page</span>
+            <span v-else-if="projectReview.status === 'failed'"> · Paused</span>
+            <span v-else> · Ready to apply</span>
+          </p>
           <p v-if="projectFailure" class="omr-problem" role="alert">Page {{ projectFailure.number }} · {{ projectFailure.message }}</p>
         </div>
         <div class="omr-tools">
@@ -665,6 +711,11 @@ onBeforeUnmount(() => {
           <button type="button" class="icon-button" aria-label="Next page" :disabled="selectedPage === task.total_pages || Boolean(pendingAction)" @click="selectPage(selectedPage + 1)"><ChevronRight :size="18" /></button>
         </nav>
 
+        <section v-if="proofreadingNote" class="omr-review-note omr-page-note" aria-label="Page proofreading notes">
+          <strong>第 {{ selectedPage }} 页{{ projectPage?.status === 'failed' ? ' · 校订失败' : ' · 校订说明' }}</strong>
+          <p :role="projectPage?.status === 'failed' ? 'alert' : undefined">{{ proofreadingNote }}</p>
+        </section>
+
         <div class="omr-comparison">
           <section class="omr-pane" aria-labelledby="omr-original-heading">
             <header class="omr-pane-heading">
@@ -679,19 +730,26 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section class="omr-pane" aria-labelledby="omr-kern-heading omr-result-heading">
+          <section class="omr-pane omr-output-pane" :style="{ '--omr-kern-width': kernWidth + '%' }"
+            aria-labelledby="omr-result-heading">
             <header class="omr-paired-headings">
-              <div class="omr-pane-heading"><h2 id="omr-kern-heading"><CodeXml :size="16" /> Kern</h2></div>
-              <div class="omr-pane-heading"><h2 id="omr-result-heading"><Music2 :size="16" /> Rendered score</h2></div>
+              <div v-if="kernWidth" class="omr-pane-heading omr-kern-heading"><h2><CodeXml :size="16" /> Kern</h2></div>
+              <div class="omr-pane-heading omr-render-heading">
+                <h2 id="omr-result-heading"><Music2 :size="16" /> Rendered score</h2>
+                <button v-if="!kernWidth" type="button" class="text-button" @click="kernWidth = defaultKernWidth">Show Kern</button>
+              </div>
             </header>
-            <p v-if="projectPage?.message && projectPage.status !== 'failed'" class="omr-review-note">{{ projectPage.message }}</p>
             <p v-if="summary?.error" class="omr-pane-notice">{{ summary.error }}</p>
             <p v-if="page?.generated?.startsWith('!! Transcoda stopped before completing this page.')" class="omr-pane-notice">
               Recognition stopped before the end of this page. Check it against the original.
             </p>
             <p v-if="renderError" class="omr-pane-notice" role="alert">{{ renderError }}</p>
-            <div class="omr-pane-body omr-result">
+            <div ref="resultPane" class="omr-pane-body omr-result">
               <iframe v-if="page" v-show="page.text || text" ref="editor" src="/vhv/?scoreviewer=1&workspace=omr" title="Recognition score and kern editor" @load="checkViewer" />
+              <div v-if="page && (page.text || text)" class="omr-kern-divider" :class="{ collapsed: !kernWidth }"
+                role="separator" tabindex="0" aria-label="Resize Kern editor" aria-orientation="vertical"
+                :aria-valuemin="0" :aria-valuemax="70" :aria-valuenow="Math.round(kernWidth)"
+                @pointerdown="startKernResize" @pointermove="moveKernResize" @keydown="resizeKernWithKeyboard" />
               <div v-if="!page || (!page.text && !text)" class="omr-result-empty">
                 <p>{{ loadingPage ? 'Loading result…' : summary?.status === 'failed' ? 'Recognition did not produce a result.' : 'Waiting for recognition…' }}</p>
                 <button v-if="page && !text" type="button" class="text-button" @click="startCorrection">Start a manual correction</button>
@@ -716,7 +774,8 @@ onBeforeUnmount(() => {
         <OmrProjectChat ref="assistant" :key="taskId" :endpoint="pageUrl + '/chat'" :page-number="selectedPage"
           :text="text" :ready="Boolean(page && previewReady && text.trim())" :busy="Boolean(pendingAction)"
           :prompt="defaultReviewPrompt" :dirty="projectDirty" :review="projectReview"
-          :preview="agentPreview?.project ? null : agentPreview" @preview="previewAgentDraft" @decide="decideAgentDraft" @response="refresh(true)" />
+          :preview="agentPreview?.project ? null : agentPreview" @preview="previewAgentDraft" @decide="decideAgentDraft"
+          @response="refresh(true)" @select-page="selectPage" />
       </template>
 
       <dialog ref="exportDialog" aria-labelledby="omr-export-heading">
@@ -794,6 +853,8 @@ onBeforeUnmount(() => {
 .omr-project-review { display: flex; justify-content: space-between; gap: .75rem; flex-wrap: wrap; align-items: center; padding: .65rem .8rem; background: var(--pale); border-radius: 10px; font-size: .85rem; }
 .omr-project-review p { margin: .18rem 0 0; }
 .omr-review-note { padding: .4rem .65rem; background: var(--pale); color: var(--muted); font-size: .78rem; }
+.omr-page-note { border-radius: 8px; overflow-wrap: anywhere; }
+.omr-page-note p { margin-top: .25rem; white-space: pre-wrap; }
 .omr-pages {
   display: flex; align-items: center; justify-content: space-between; gap: .52rem; background: white;
   border: 1px solid var(--line); border-radius: 10px; margin: .65rem 0 .7rem; padding: .17rem .22rem;
@@ -811,7 +872,7 @@ onBeforeUnmount(() => {
 .omr-page[data-page-color="changed"] i { background: #e3a800; }
 .omr-page[data-page-color="reviewed"] i { background: #28855c; }
 
-.omr-comparison { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr); align-items: start; gap: .78rem; }
+.omr-comparison { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: .78rem; }
 .omr-pane { min-width: 0; display: flex; flex-direction: column; }
 .omr-pane-heading {
   display: flex; gap: .5rem; justify-content: space-between; align-items: center; min-height: 44px;
@@ -824,8 +885,15 @@ onBeforeUnmount(() => {
 .omr-original { overflow: auto; background: #f0f3f7; }
 .omr-original img { display: block; min-width: 0; width: 100%; height: auto; margin: 0 auto; }
 .omr-original.expanded img { width: auto; }
-.omr-paired-headings { display: grid; grid-template-columns: 43% minmax(0, 1fr); }
-.omr-paired-headings > :last-child { border-left: 1px solid var(--line); }
+.omr-paired-headings { display: grid; grid-template-columns: var(--omr-kern-width) minmax(0, 1fr); }
+.omr-kern-heading { overflow: hidden; border-right: 1px solid var(--line); }
+.omr-render-heading { grid-column: 2; }
+.omr-kern-divider {
+  position: absolute; z-index: 1; top: 0; bottom: 0; left: var(--omr-kern-width); width: 10px;
+  transform: translateX(-50%); cursor: col-resize; touch-action: none; user-select: none;
+}
+.omr-kern-divider.collapsed { transform: none; }
+.omr-kern-divider:hover, .omr-kern-divider:focus-visible, .omr-kern-divider:active { background: #2873d34a; }
 .omr-result iframe { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; }
 .omr-result-empty { position: absolute; inset: 0; display: grid; place-content: center; gap: .4rem; text-align: center; color: var(--muted); font-size: .85rem; background: #fbfcfe; }
 .omr-pane-notice { background: #fff4e3; color: #784921; padding: .42rem .62rem; font-size: .78rem; overflow-wrap: anywhere; }
