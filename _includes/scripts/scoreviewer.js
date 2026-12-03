@@ -1,10 +1,14 @@
-const scoreViewerEmbedded = new URLSearchParams(window.location.search).get("scoreviewer") === "1";
+const scoreViewerParams = new URLSearchParams(window.location.search);
+const scoreViewerEmbedded = scoreViewerParams.get("scoreviewer") === "1";
+const scoreViewerMelody = scoreViewerEmbedded && scoreViewerParams.get("workspace") === "melody";
 let updatingScoreViewerSource = false;
 const scoreViewerOptions = {breaks: "source", zoom: 42, readingMode: "scroll", pagesPerRow: 1};
 let scoreViewerPage = {page: 0, pages: 0};
 let scoreViewerRender = Promise.resolve(false);
 let scoreViewerRenderVersion = 0;
 let scoreViewerRenderError = "";
+let melodyScoreVersion = 0;
+let melodyScore = Promise.resolve(null);
 
 function normalizeScoreViewerSource(text) {
   const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -88,6 +92,11 @@ function connectScoreViewer() {
     connectScoreViewport();
   }
   window.ScoreViewer = {
+    getMelodyScore(text, mode) {
+      if (!scoreViewerMelody) throw new Error("Open the Melody workspace to engrave a 3D score.");
+      melodyScore = prepareMelodyScore(text, mode);
+      return melodyScore;
+    },
     getText: () => EDITOR.getValue(),
     open(text, {normalize = true} = {}) {
       const source = normalize ? normalizeScoreViewerSource(text) : text;
@@ -113,9 +122,15 @@ function connectScoreViewer() {
       return EDITOR.getValue();
     },
     setTags: setScoreViewerTags,
-    getMidi: () => withRenderedScore(() => vrvWorker.renderToMidi()),
-    getTimemap: () => withRenderedScore(() => scoreViewerEmbedded ? scoreViewport.timemap : vrvWorker.renderToTimemap()),
-    getPerformanceScoreNotes: () => withRenderedScore(() => vrvWorker.execute("getPerformanceScoreNotes", [])),
+    getMidi: () => scoreViewerMelody
+      ? melodyScore.then(score => score?.getMidi())
+      : withRenderedScore(() => vrvWorker.renderToMidi()),
+    getTimemap: () => scoreViewerMelody
+      ? melodyScore.then(score => score?.timemap)
+      : withRenderedScore(() => scoreViewerEmbedded ? scoreViewport.timemap : vrvWorker.renderToTimemap()),
+    getPerformanceScoreNotes: () => scoreViewerMelody
+      ? melodyScore.then(score => score?.getPerformanceScoreNotes())
+      : withRenderedScore(() => vrvWorker.execute("getPerformanceScoreNotes", [])),
     getElementsAtTime: milliseconds => withRenderedScore(() => vrvWorker.getElementsAtTime(milliseconds)),
     getPage: () => ({...scoreViewerPage}),
     followTime: followScoreViewport,
@@ -240,7 +255,7 @@ function scoreViewerLayout(data) {
   }
 }
 
-function applyScoreViewerLayout(options, data) {
+function applyScoreViewerLayout(options, data, breaks = scoreViewerOptions.breaks) {
   if (scoreViewerEmbedded) {
     Object.assign(options, {
       scale: 40,
@@ -253,9 +268,9 @@ function applyScoreViewerLayout(options, data) {
       spacingStaff: 12,
       spacingBraceGroup: 12,
       spacingSystem: 8,
-      breaks: scoreViewerOptions.breaks === "source" ? "auto" : scoreViewerOptions.breaks,
+      breaks: breaks === "source" ? "auto" : breaks,
     });
-    if (scoreViewerOptions.breaks !== "source") return;
+    if (breaks !== "source") return;
   }
   if (/^!!LO:PB(?=[:\s]|$)/m.test(data)) {
     options.breaks = "encoded";
@@ -276,7 +291,101 @@ function applyScoreViewerLayout(options, data) {
   options.adjustPageHeight = false;
 }
 
-function showScoreViewerSvg(output, source, page = vrvWorker.page || 1) {
+async function prepareMelodyScore(text, mode = "pages") {
+  const version = ++melodyScoreVersion;
+  const checkVersion = () => {
+    if (version !== melodyScoreVersion) throw new DOMException("The score changed.", "AbortError");
+  };
+  let source = normalizeScoreViewerSource(text);
+  const options = humdrumToSvgOptions();
+  applyScoreViewerLayout(options, source, mode === "line" ? "none" : "source");
+  if (mode === "line") {
+    // Keep line numbers stable so existing performance alignments still identify the same notes.
+    source = source.replace(/^!!!verovio(?:-\S*)?:[^\S\n]*(?:breaks|pageWidth|adjustPageWidth|adjustPageHeight)[^\S\n].*$/gm, "!!");
+    options.adjustPageWidth = true;
+    options.adjustPageHeight = true;
+  }
+  if (!source.endsWith("\n")) source += "\n";
+  const layout = mode === "pages" ? scoreViewerLayout(source) : null;
+  const first = await vrvWorker.renderData(validateOptions(options), source, 1, true, true);
+  checkVersion();
+  const run = (method, ...args) => {
+    checkVersion();
+    return vrvWorker.execute(method, args).then(result => {
+      checkVersion();
+      return result;
+    });
+  };
+  const timemap = await run("scoreViewerTimemap");
+  let anchor;
+  let page;
+  const active = new Set();
+  const events = timemap.map(event => {
+    for (const id of event.off ?? []) active.delete(id);
+    for (const id of event.on ?? []) active.add(id);
+    anchor = event.on?.[0] ?? event.restsOn?.[0] ?? event.measureOn
+      ?? (page === event.page ? anchor : undefined);
+    page = event.page;
+    return {...event, anchor, active: [...active]};
+  });
+  let midi;
+  let notes;
+  return {
+    mode,
+    pageCount: first.pages,
+    timemap,
+    events,
+    getMidi: () => midi ??= run("renderToMidi"),
+    getPerformanceScoreNotes: () => notes ??= run("getPerformanceScoreNotes"),
+    async getPage(number) {
+      if (!Number.isInteger(number) || number < 1 || number > first.pages) {
+        throw new RangeError("There is no score page " + number + ".");
+      }
+      checkVersion();
+      const page = number === 1 ? first : await run("renderScoreViewerPage", number);
+      return prepareMelodyPage(page.svg, number, layout, mode === "line");
+    },
+  };
+}
+
+function prepareMelodyPage(source, number, layout, singleLine) {
+  const svg = parseScoreViewerSvg(source);
+  const host = document.createElement("div");
+  host.style.cssText = "position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;";
+  host.append(svg);
+  document.body.append(host);
+  try {
+    const drawing = svg.querySelector("svg.definition-scale");
+    if (drawing && Number.isFinite(layout?.layout?.pageHeight) && Number.isFinite(layout.tenthsScale)) {
+      placeScoreViewerCredits(svg, drawing, layout, number);
+    }
+    if (drawing) fitScoreViewerDrawing(svg, drawing, singleLine);
+    const width = parseFloat(svg.getAttribute("width"));
+    const height = parseFloat(svg.getAttribute("height"));
+    if (!(width > 0 && height > 0)) throw new Error("Verovio did not provide the score dimensions.");
+    svg.setAttribute("viewBox", [0, 0, width, height].join(" "));
+    const inverse = svg.getScreenCTM().inverse();
+    const anchors = Object.create(null);
+    const center = (element, horizontal = 0.5) => {
+      const box = element.getBBox();
+      const point = new DOMPoint(box.x + box.width * horizontal, box.y + box.height / 2);
+      return point.matrixTransform(inverse.multiply(element.getScreenCTM()));
+    };
+    for (const system of svg.querySelectorAll("g.system")) {
+      const {y: systemY} = center(system);
+      for (const element of system.querySelectorAll("g.note[id], g.rest[id], g.mRest[id], g.multiRest[id], g.measure[id]")) {
+        const head = element.querySelector(".notehead") ?? element;
+        const {x, y} = center(head, element.classList.contains("measure") ? 0 : 0.5);
+        if (Number.isFinite(x) && Number.isFinite(y)) anchors[element.id] = {x, y, systemY};
+      }
+    }
+    return {svg: new XMLSerializer().serializeToString(svg), width, height, anchors};
+  } finally {
+    host.remove();
+  }
+}
+
+function parseScoreViewerSvg(source) {
   const svg = new DOMParser().parseFromString(source, "image/svg+xml").documentElement;
   if (svg.localName !== "svg") throw new Error("Verovio did not produce valid SVG.");
   svg.querySelectorAll("script, foreignObject, iframe, object, embed, animate, set").forEach(node => node.remove());
@@ -287,6 +396,11 @@ function showScoreViewerSvg(output, source, page = vrvWorker.page || 1) {
       }
     }
   }
+  return svg;
+}
+
+function showScoreViewerSvg(output, source, page = vrvWorker.page || 1) {
+  const svg = parseScoreViewerSvg(source);
   output.replaceChildren(svg);
 
   const data = scoreViewerLayout(getTextFromEditorRaw());
@@ -364,12 +478,12 @@ function placeScoreViewerCredits(svg, drawing, data, page) {
     " translate(" + center + "," + offset + ") scale(" + scale + ")");
 }
 
-function fitScoreViewerDrawing(svg, drawing) {
+function fitScoreViewerDrawing(svg, drawing, singleLine = false) {
   const view = drawing.viewBox.baseVal;
   const bounds = drawing.getBBox();
   const width = parseFloat(svg.getAttribute("width"));
   if (!view.width || !bounds.height || !Number.isFinite(width)) return;
-  const inset = Math.max(120, view.width * .014);
+  const inset = Math.max(120, Math.min(view.width, singleLine ? 21000 : Infinity) * .014);
   const left = Math.min(view.x, bounds.x - inset);
   const right = Math.max(view.x + view.width, bounds.x + bounds.width + inset);
   const top = bounds.y - inset;

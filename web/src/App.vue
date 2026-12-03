@@ -1,13 +1,15 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   BookOpen, CodeXml, FilePlus, Headphones, LibraryBig,
-  Columns2, Maximize, Minimize, Music2, Pause, Play, Plus, Rows2, Save, ScanLine, Search, Settings2, Tag, X,
+  AudioLines, Columns2, Maximize, Minimize, Music2, Pause, Play, Plus, Rows2, Save, ScanLine, Search, Settings2, Tag, X,
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
 import { usePlayback } from './usePlayback'
-import { performanceTimeline } from './performanceTimeline'
+import { loadRecording, recordingUrl } from './recordingPlayback'
+
+const MelodyPage = defineAsyncComponent(() => import('./MelodyPage.vue'))
 
 const editor = ref(null)
 const omr = ref(null)
@@ -35,6 +37,7 @@ const dialogProblem = ref('')
 const metadata = ref({ title: '', composer: '', style: '' })
 const tagsInput = ref('')
 const soundFontName = ref('TimGM6mb')
+const soundFont = shallowRef(null)
 const recordings = ref([])
 const recordingsLoading = ref(false)
 const recordingsError = ref('')
@@ -50,7 +53,10 @@ const preferences = ref(readPreferences())
 const current = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
 const omrRoute = computed(() => route.value === '/omr' || route.value.startsWith('/omr/'))
 const omrTask = computed(() => route.value.split('/')[2] || null)
-const reader = computed(() => !omrRoute.value && route.value !== '/library' && route.value !== '/settings')
+const melodyRoute = computed(() => route.value === '/melody' || route.value.startsWith('/melody/'))
+const melodyScore = computed(() => route.value.split('/')[2] || null)
+const reader = computed(() => !melodyRoute.value && !omrRoute.value && route.value !== '/library' && route.value !== '/settings')
+const melodyPath = computed(() => current.value?.id ? '/melody/' + current.value.id : '/melody')
 const currentTags = computed(() => current.value ? tagsFrom(current.value.text, current.value.tags) : [])
 
 let startupTimer
@@ -107,7 +113,7 @@ function applyPreferences() {
 
 async function getMidi() {
   if (performance.value) {
-    const response = await fetch(recordingUrl(performance.value.recording, 'midi'))
+    const response = await fetch(recordingUrl(current.value.id, performance.value.recording, 'midi'))
     if (!response.ok) throw new Error('The performance MIDI could not be loaded.')
     return response.arrayBuffer()
   }
@@ -205,10 +211,6 @@ function clearRecordings() {
   recordingsDialog.value?.close()
 }
 
-function recordingUrl(recording, resource) {
-  return `/api/scores/${encodeURIComponent(current.value.id)}/recordings/${encodeURIComponent(recording.id)}/${resource}`
-}
-
 async function loadRecordings() {
   if (!current.value?.id) return
   const request = new AbortController()
@@ -238,37 +240,9 @@ async function chooseRecording(recording) {
   performanceRequest = request
   recordingsError.value = ''
   performanceLoading.value = true
-  const viewer = bridge()
   try {
     const oldScoreTime = (performance.value?.timeline?.atPerformanceTime(position.value).milliseconds ?? (performance.value ? 0 : position.value * 1000)) / 1000
-    let next = null
-    if (recording) {
-      next = { recording, timeline: null, duration: recording.duration, kind: null }
-      if (recording.aligned && rendered.value && viewer) {
-        const response = await fetch(recordingUrl(recording, 'alignment'), { signal: request.signal })
-        if (!request.signal.aborted && response.ok) {
-          const [alignment, timemap, scoreNotes] = await Promise.all([
-            response.json(),
-            scoreTimemap.length ? scoreTimemap : viewer.getTimemap(),
-            viewer.getPerformanceScoreNotes(),
-          ])
-          if (request.signal.aborted) return
-          try {
-            const timeline = performanceTimeline(alignment, timemap, scoreNotes)
-            next = { recording, timeline, duration: alignment.duration || recording.duration || timeline.duration, kind: alignment.kind }
-            if (alignment.kind !== 'beat' && timeline.coverage < 0.55) {
-              next.timeline = null
-              next.kind = null
-              next.warning = 'This score edition differs substantially from the recording. MIDI playback is available.'
-            }
-          } catch (error) {
-            next.warning = error.message
-          }
-        } else if (!request.signal.aborted) {
-          next.warning = 'The alignment is unavailable. The MIDI can still play.'
-        }
-      }
-    }
+    const next = await loadRecording(recording, current.value.id, rendered.value ? bridge() : null, scoreTimemap, request.signal)
     if (request.signal.aborted) return
     audio.reset()
     performance.value = next
@@ -518,8 +492,13 @@ function clock(seconds) {
 function chooseSoundFont(event) {
   const file = event.target.files[0]
   if (!file) return
+  setSoundFont(file)
+}
+
+function setSoundFont(file = null) {
+  soundFont.value = file
   audio.setSoundFont(file)
-  soundFontName.value = file.name
+  soundFontName.value = file?.name || 'TimGM6mb'
 }
 
 function receive(event) {
@@ -653,12 +632,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader }">
+  <div class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader || melodyRoute }">
     <header class="app-header">
       <a class="brand" href="/" @click.prevent="navigate('/')"><span class="brand-icon"><Music2 :size="19" /></span>ScoreViewer</a>
       <nav aria-label="Main navigation">
         <a href="/" :aria-current="reader ? 'page' : undefined" @click.prevent="navigate('/')"><BookOpen :size="17" /> Reader</a>
         <a href="/library" :aria-current="route === '/library' ? 'page' : undefined" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Library</a>
+        <a :href="melodyPath" :aria-current="melodyRoute ? 'page' : undefined" @click.exact.prevent="navigate(melodyPath)"><AudioLines :size="17" /> Melody</a>
         <a href="/omr" :aria-current="omrRoute ? 'page' : undefined" @click.prevent="navigate('/omr')"><ScanLine :size="17" /> OMR</a>
       </nav>
       <div class="top-actions">
@@ -685,6 +665,9 @@ onBeforeUnmount(() => {
 
     <OmrPage v-if="omrRoute" ref="omr" :task-id="omrTask" @navigate="navigate" @open-score="openOmrScore" />
 
+    <MelodyPage v-if="melodyRoute" :score-id="melodyScore" :scores="scores" :loading-library="loadingLibrary"
+      :sound-font="soundFont" :rate="preferences.rate" @navigate="navigate" @rate="preferences.rate = $event" />
+
     <main v-if="route === '/settings'" class="settings-page content-page">
       <div class="page-heading"><div><h1>Settings</h1><p>Preferences for reading and playback.</p></div></div>
       <section class="setting-group">
@@ -697,7 +680,7 @@ onBeforeUnmount(() => {
       <section class="setting-group">
         <h2>Playback</h2>
         <label class="setting-row"><span>Speed</span><select v-model.number="preferences.rate"><option :value="0.5">0.5×</option><option :value="0.75">0.75×</option><option :value="1">1×</option><option :value="1.25">1.25×</option><option :value="1.5">1.5×</option><option :value="2">2×</option></select></label>
-        <div class="setting-row"><span>SoundFont <small>{{ soundFontName }}</small></span><span class="inline-control"><label class="secondary file-button">Choose .sf2 / .sf3<input type="file" accept=".sf2,.sf3" @change="chooseSoundFont" /></label><button v-if="soundFontName !== 'TimGM6mb'" class="text-button" type="button" @click="audio.setSoundFont(); soundFontName = 'TimGM6mb'">Use default</button></span></div>
+        <div class="setting-row"><span>SoundFont <small>{{ soundFontName }}</small></span><span class="inline-control"><label class="secondary file-button">Choose .sf2 / .sf3<input type="file" accept=".sf2,.sf3" @change="chooseSoundFont" /></label><button v-if="soundFont" class="text-button" type="button" @click="setSoundFont()">Use default</button></span></div>
       </section>
     </main>
 

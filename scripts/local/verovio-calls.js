@@ -195,10 +195,12 @@ function verovioCalls() {
 			const event = {...entry};
 			if (entry.measureOn) {
 				const measureId = notatedId(entry.measureOn);
-				if (!pageByMeasure.has(measureId)) {
-					pageByMeasure.set(measureId, toolkit.getPageWithElement(measureId));
+				if (this.pageCount !== 1) {
+					if (!pageByMeasure.has(measureId)) {
+						pageByMeasure.set(measureId, toolkit.getPageWithElement(measureId));
+					}
+					page = pageByMeasure.get(measureId) || page;
 				}
-				page = pageByMeasure.get(measureId) || page;
 				event.measureOn = measureId;
 			}
 			event.page = page;

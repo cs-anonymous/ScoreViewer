@@ -37,6 +37,12 @@ SCOREVIEWER_LIBRARY_DIR=../transcoda/outputs/kern-with-layout \
 
 The score-first reader, nearby page controls and tag filters draw on [Piascore's reader](https://piascore.com/en/service/piascore/).
 
+## Melody
+
+Open **Melody** and choose a Library score to see its kern engraving on a three-dimensional stage. **Original pages** uses the score's encoded pagination when available. **Single line** lays out the entire score as one continuous system. The camera follows the performance in either layout, including after a timeline seek or layout change.
+
+The player starts with Score MIDI and uses the Reader's SoundFont and playback speed. Choose a linked performance to use its MIDI and alignment. MIDI without alignment is playable with a stationary score. The browser needs WebGL 2 for the 3D stage. [Melody project](https://github.com/cs-anonymous/melody)
+
 ## OMR
 
 Open [OMR](http://127.0.0.1:8765/omr) to upload a PDF, PNG, JPEG, or WebP. Each upload has a persistent task URL and page-by-page progress. Compare the original page with the rendered score, switch to **Kern** to edit the source, and choose **Save draft** or **Mark reviewed**. Failed pages can be retried or corrected manually. **Export to Library** saves a single editable Humdrum score with the source page breaks and opens it in Reader. Later exports create separate copies when their content or metadata changes.

@@ -338,6 +338,7 @@ else:
 @app.get('/library', include_in_schema=False)
 @app.get('/settings', include_in_schema=False)
 @app.get('/omr', include_in_schema=False)
+@app.get('/melody', include_in_schema=False)
 @app.get('/', include_in_schema=False)
 def web_app():
     index = WEB / 'index.html'
@@ -347,7 +348,8 @@ def web_app():
 
 
 @app.get('/omr/{task_id}', include_in_schema=False)
-def omr_workspace(task_id: str):
+@app.get('/melody/{task_id}', include_in_schema=False)
+def score_workspace(task_id: str):
     return web_app()
 
 
