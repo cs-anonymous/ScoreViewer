@@ -119,7 +119,7 @@ class Accounts:
     def require(self, request: Request):
         row = self.current(request)
         if row is None:
-            raise HTTPException(401, 'Sign in to use ScoreViewer.')
+            raise HTTPException(401, 'Sign in to use NotaDance.')
         return row
 
     def owner(self, request: Request) -> str:

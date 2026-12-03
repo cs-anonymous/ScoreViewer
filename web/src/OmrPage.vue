@@ -5,6 +5,8 @@ import {
   FileMusic, Image, Music2, RotateCcw, UploadCloud, ZoomIn,
 } from '@lucide/vue'
 import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
+import OmrAgent from './OmrAgent.vue'
+import { kernChanges } from './kernReview.js'
 
 const props = defineProps({ taskId: String, settings: Object })
 const emit = defineEmits(['navigate', 'open-score'])
@@ -20,7 +22,6 @@ const text = ref('')
 const baseline = ref('')
 const reviewed = ref(false)
 const saved = ref('')
-const viewerMode = ref('score')
 const previewReady = ref(false)
 const renderError = ref('')
 const renderable = ref(false)
@@ -36,6 +37,7 @@ const pageProblem = ref('')
 const exportProblem = ref('')
 const picker = ref(null)
 const editor = ref(null)
+const agentPreview = ref(null)
 const exportDialog = ref(null)
 const metadata = ref({ title: '', composer: '', style: '' })
 
@@ -47,7 +49,6 @@ let previewErrorTimer
 
 const taskUrl = computed(() => '/api/omr/' + encodeURIComponent(props.taskId))
 const pageUrl = computed(() => taskUrl.value + '/pages/' + selectedPage.value)
-const defaultViewerMode = computed(() => props.settings?.viewerMode === 'source' ? 'source' : 'score')
 const historyFilter = computed(() => historyOptions.find(item => item.id === props.settings?.historyFilter)?.id ?? 'all')
 const visibleTasks = computed(() => {
   if (historyFilter.value === 'all') return tasks.value
@@ -59,7 +60,7 @@ const running = computed(() => ['queued', 'running'].includes(task.value?.status
 const dirty = computed(() => text.value !== baseline.value)
 const reviewable = computed(() => Boolean(page.value && renderable.value && (page.value.text || dirty.value)))
 const canExport = computed(() => Boolean(task.value?.total_pages && !running.value &&
-  !dirty.value && !loadingPage.value && !pendingAction.value &&
+  !dirty.value && !agentPreview.value && !loadingPage.value && !pendingAction.value &&
   task.value.pages.every(item => item.status === 'ready')))
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -81,7 +82,7 @@ function timeLabel(value) {
 }
 
 function syncSource() {
-  if (!page.value || !previewReady.value) return
+  if (!page.value || !previewReady.value || agentPreview.value) return
   const current = editor.value?.contentWindow?.ScoreViewer?.getText()
   if (typeof current === 'string') text.value = current
 }
@@ -103,6 +104,8 @@ function beforeUnload(event) {
 
 function resetPage() {
   pageRequest?.abort()
+  editor.value?.contentWindow?.ScoreViewer?.clearReview()
+  agentPreview.value = null
   page.value = null
   text.value = ''
   baseline.value = ''
@@ -188,7 +191,6 @@ watch(() => props.taskId, () => {
   task.value = null
   resetPage()
   selectedPage.value = 1
-  viewerMode.value = defaultViewerMode.value
   originalExpanded.value = false
   void refresh()
 }, { immediate: true })
@@ -237,7 +239,7 @@ function configureViewer() {
   const viewer = editor.value?.contentWindow?.ScoreViewer
   if (!viewer) return
   viewer.setOptions({
-    showSource: viewerMode.value === 'source', sourceOnly: viewerMode.value === 'source',
+    showSource: true,
     breaks: 'source', zoom: 42, pagesPerRow: 1, paper: 'light',
   })
 }
@@ -262,13 +264,9 @@ function renderCurrent() {
     text.value = normalized
   } catch (error) {
     renderError.value = error.message
-    viewerMode.value = 'source'
     viewer.open(prior, { normalize: false })
   }
 }
-
-watch(viewerMode, configureViewer)
-watch(defaultViewerMode, mode => { viewerMode.value = mode })
 
 function receive(event) {
   if (event.origin !== location.origin || event.source !== editor.value?.contentWindow) return
@@ -288,7 +286,6 @@ function receive(event) {
     case 'scoreviewer:error':
       renderable.value = false
       renderError.value = event.data.message
-      if (page.value?.text && !dirty.value && !page.value.reviewed) viewerMode.value = 'source'
       break
     case 'scoreviewer:save':
       void savePage(false)
@@ -298,7 +295,7 @@ function receive(event) {
 
 async function savePage(markReviewed) {
   syncSource()
-  if (!page.value || pendingAction.value || (markReviewed ? !reviewable.value : !dirty.value)) return
+  if (!page.value || agentPreview.value || pendingAction.value || (markReviewed ? !reviewable.value : !dirty.value)) return
   const savingPage = page.value
   const url = pageUrl.value
   const snapshot = text.value
@@ -325,14 +322,31 @@ async function savePage(markReviewed) {
 
 function startCorrection() {
   text.value = blankPage
-  viewerMode.value = 'source'
   renderCurrent()
 }
 
 function restoreRecognition() {
   if (!page.value?.generated || !window.confirm('Replace the editor text with the original Transcoda recognition?')) return
   text.value = page.value.generated
-  viewerMode.value = 'source'
+  saved.value = ''
+  renderCurrent()
+}
+
+function previewAgentDraft(review) {
+  syncSource()
+  if (!previewReady.value || pendingAction.value || text.value !== review.base) return
+  const viewer = editor.value.contentWindow.ScoreViewer
+  agentPreview.value = review
+  renderable.value = false
+  viewer.open(review.kern)
+  viewer.showReview(kernChanges(review.base, review.kern))
+}
+
+function decideAgentDraft(accept) {
+  const review = agentPreview.value
+  if (!review) return
+  agentPreview.value = null
+  text.value = accept ? review.kern : review.base
   saved.value = ''
   renderCurrent()
 }
@@ -516,13 +530,10 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section class="omr-pane" aria-labelledby="omr-result-heading">
-            <header class="omr-pane-heading">
-              <h2 id="omr-result-heading"><Music2 :size="16" /> Result</h2>
-              <div v-if="page && (page.text || text)" class="omr-switch" aria-label="Result view">
-                <button type="button" :aria-pressed="viewerMode === 'score'" @click="viewerMode = 'score'">Score</button>
-                <button type="button" :aria-pressed="viewerMode === 'source'" @click="viewerMode = 'source'"><CodeXml :size="15" /> Kern</button>
-              </div>
+          <section class="omr-pane" aria-labelledby="omr-kern-heading omr-result-heading">
+            <header class="omr-paired-headings">
+              <div class="omr-pane-heading"><h2 id="omr-kern-heading"><CodeXml :size="16" /> Kern</h2></div>
+              <div class="omr-pane-heading"><h2 id="omr-result-heading"><Music2 :size="16" /> Rendered score</h2></div>
             </header>
             <p v-if="summary?.error" class="omr-pane-notice">{{ summary.error }}</p>
             <p v-if="page?.generated?.startsWith('!! Transcoda stopped before completing this page.')" class="omr-pane-notice">
@@ -545,13 +556,16 @@ onBeforeUnmount(() => {
                 <span v-else-if="reviewed"><Check :size="15" /> Reviewed</span>
               </div>
               <div v-if="page" class="omr-tools">
-                <button v-if="page.generated && (dirty || page.text !== page.generated)" type="button" class="icon-button" aria-label="Restore recognition" title="Restore recognition" :disabled="Boolean(pendingAction) || !previewReady" @click="restoreRecognition"><RotateCcw :size="16" /></button>
-                <button type="button" class="secondary" :disabled="!dirty || Boolean(pendingAction)" @click="savePage(false)">Save draft</button>
-                <button type="button" class="primary" :disabled="!reviewable || (reviewed && !dirty) || Boolean(pendingAction)" @click="savePage(true)"><Check :size="15" /> Mark reviewed</button>
+                <button v-if="page.generated && (dirty || page.text !== page.generated)" type="button" class="icon-button" aria-label="Restore recognition" title="Restore recognition" :disabled="Boolean(pendingAction || agentPreview) || !previewReady" @click="restoreRecognition"><RotateCcw :size="16" /></button>
+                <button type="button" class="secondary" :disabled="!dirty || Boolean(pendingAction || agentPreview)" @click="savePage(false)">Save draft</button>
+                <button type="button" class="primary" :disabled="!reviewable || (reviewed && !dirty) || Boolean(pendingAction || agentPreview)" @click="savePage(true)"><Check :size="15" /> Mark reviewed</button>
               </div>
             </footer>
           </section>
         </div>
+        <OmrAgent :key="pageUrl" :endpoint="pageUrl + '/chat'" :page-number="selectedPage"
+          :text="text" :ready="Boolean(page && previewReady && text.trim())" :busy="Boolean(pendingAction)"
+          :preview="agentPreview" automatic @preview="previewAgentDraft" @decide="decideAgentDraft" />
       </template>
 
       <dialog ref="exportDialog" aria-labelledby="omr-export-heading">
@@ -641,7 +655,7 @@ onBeforeUnmount(() => {
 .omr-page[data-status="running"] i { background: var(--accent); }
 .omr-page[data-status="failed"] i { background: #ba7137; }
 
-.omr-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: .78rem; }
+.omr-comparison { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr); align-items: start; gap: .78rem; }
 .omr-pane { min-width: 0; display: flex; flex-direction: column; }
 .omr-pane-heading {
   display: flex; gap: .5rem; justify-content: space-between; align-items: center; min-height: 44px;
@@ -654,12 +668,8 @@ onBeforeUnmount(() => {
 .omr-original { overflow: auto; background: #f0f3f7; }
 .omr-original img { display: block; min-width: 0; width: 100%; height: auto; margin: 0 auto; }
 .omr-original.expanded img { width: auto; }
-.omr-switch { display: flex; gap: .13rem; padding: .16rem; background: #eff3f8; border-radius: 7px; }
-.omr-switch button {
-  display: flex; gap: .24rem; align-items: center; padding: .23rem .45rem;
-  border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: .78rem; font-weight: 630;
-}
-.omr-switch button[aria-pressed="true"] { background: white; color: var(--brand); box-shadow: 0 1px 3px #2034581a; }
+.omr-paired-headings { display: grid; grid-template-columns: 43% minmax(0, 1fr); }
+.omr-paired-headings > :last-child { border-left: 1px solid var(--line); }
 .omr-result iframe { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; }
 .omr-result-empty { position: absolute; inset: 0; display: grid; place-content: center; gap: .4rem; text-align: center; color: var(--muted); font-size: .85rem; background: #fbfcfe; }
 .omr-pane-notice { background: #fff4e3; color: #784921; padding: .42rem .62rem; font-size: .78rem; overflow-wrap: anywhere; }

@@ -185,11 +185,29 @@ def note_anchors(
     changes = defaultdict(list)
     for stamp, score_index, _, _ in notes:
         changes[score[score_index].beat].append(stamp)
+    candidates = sorted((beat, median(stamps)) for beat, stamps in changes.items())
+    if not candidates:
+        return []
+
+    # Keep the longest increasing sequence of performance times. One late
+    # note matched to an earlier beat should not discard the following beats.
+    tail_indices = []
+    predecessors = [None] * len(candidates)
+    for index, (_, seconds) in enumerate(candidates):
+        position = bisect_left(tail_indices, seconds, key=lambda tail: candidates[tail][1])
+        if position:
+            predecessors[index] = tail_indices[position - 1]
+        if position == len(tail_indices):
+            tail_indices.append(index)
+        elif seconds < candidates[tail_indices[position]][1]:
+            tail_indices[position] = index
+
     anchors = []
-    for beat, stamps in sorted(changes.items()):
-        seconds = median(stamps)
-        if not anchors or seconds > anchors[-1][1]:
-            anchors.append((beat, seconds))
+    index = tail_indices[-1]
+    while index is not None:
+        anchors.append(candidates[index])
+        index = predecessors[index]
+    anchors.reverse()
     return anchors
 
 

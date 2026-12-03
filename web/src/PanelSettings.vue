@@ -56,10 +56,6 @@ function change(patch) {
 
     <template v-else-if="section === 'melody'">
       <label class="setting-row">
-        <span>Show Humdrum source</span>
-        <input :checked="settings.showSource === true" class="switch" type="checkbox" @change="change({ showSource: $event.target.checked })" />
-      </label>
-      <label class="setting-row">
         <span>Score layout</span>
         <select :value="layout" @change="change({ layout: $event.target.value })">
           <option value="pages">Original pages</option>
@@ -104,13 +100,6 @@ function change(patch) {
     </template>
 
     <template v-else-if="section === 'omr'">
-      <label class="setting-row">
-        <span>Default review view</span>
-        <select :value="settings.viewerMode === 'source' ? 'source' : 'score'" @change="change({ viewerMode: $event.target.value })">
-          <option value="score">Score</option>
-          <option value="source">Kern</option>
-        </select>
-      </label>
       <label class="setting-row">
         <span>Show in conversion history</span>
         <select :value="historyFilter" @change="change({ historyFilter: $event.target.value })">

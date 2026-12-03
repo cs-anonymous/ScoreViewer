@@ -1,6 +1,7 @@
 const scoreViewerParams = new URLSearchParams(window.location.search);
 const scoreViewerEmbedded = scoreViewerParams.get("scoreviewer") === "1";
 const scoreViewerMelody = scoreViewerEmbedded && scoreViewerParams.get("workspace") === "melody";
+const scoreViewerOmr = scoreViewerEmbedded && scoreViewerParams.get("workspace") === "omr";
 const scoreViewportSourceSync = scoreViewerEmbedded && [null, "reader"].includes(scoreViewerParams.get("workspace"));
 let updatingScoreViewerSource = false;
 const scoreViewerOptions = {breaks: "source", zoom: 42, readingMode: "scroll", pagesPerRow: 1, compactSource: false};
@@ -12,6 +13,43 @@ let melodyScoreVersion = 0;
 let melodyScore = Promise.resolve(null);
 let compactEditorText;
 let standardEditorText;
+const reviewMarkers = [];
+const reviewWidgets = [];
+
+function clearScoreReview() {
+  if (!reviewMarkers.length && !reviewWidgets.length) return;
+  for (const marker of reviewMarkers.splice(0)) EDITOR.session.removeMarker(marker);
+  for (const widget of reviewWidgets.splice(0)) EDITOR.session.widgetManager.removeLineWidget(widget);
+  EDITOR.setReadOnly(false);
+}
+
+function showScoreReview(changes) {
+  clearScoreReview();
+  const session = EDITOR.session;
+  const length = session.getLength();
+  const manager = session.widgetManager ?? new (ace.require("ace/line_widgets").LineWidgets)(session);
+  if (!manager.editor) manager.attach(EDITOR);
+  for (const change of changes) {
+    const row = Math.min(change.row, length - 1);
+    if (change.added) {
+      const end = Math.min(row + change.added - 1, length - 1);
+      reviewMarkers.push(session.addMarker(new Range(row, 0, end, 1), "scoreviewer-review-added", "fullLine", false));
+    } else {
+      const element = document.createElement("div");
+      element.className = "scoreviewer-review-removed";
+      element.textContent = change.removed.split("\n").map(line => "− " + line).join("\n");
+      reviewWidgets.push(manager.addLineWidget({
+        row: Math.max(0, Math.min(change.row - 1, length - 1)),
+        el: element,
+        fixedWidth: true,
+      }));
+    }
+  }
+  if (changes.length) {
+    EDITOR.setReadOnly(true);
+    EDITOR.scrollToLine(changes[0].row, true, false);
+  }
+}
 
 function normalizeScoreViewerSource(text) {
   const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -118,6 +156,7 @@ function setScoreViewerTags(tags) {
 function connectScoreViewer() {
   if (scoreViewerEmbedded) {
     document.body.classList.add("scoreviewer-embedded");
+    if (scoreViewerOmr) document.body.classList.add("scoreviewer-omr");
     EDITOR.setOption("fontFamily", "Menlo, 'DejaVu Sans Mono', monospace");
     EDITOR.setFontSize(parseFloat(getComputedStyle(EDITOR.container).fontSize) - 2);
     EDITOR.session.setUseWorker(false);
@@ -132,7 +171,24 @@ function connectScoreViewer() {
     getText: scoreViewerSourceText,
     getSourceText: () => EDITOR.getValue(),
     formatSource: ScoreViewerTranscoda.compactNotation,
+    formatSourceForEditor: text => scoreViewerOptions.compactSource ? ScoreViewerTranscoda.compactNotation(text) : text,
+    showReview: showScoreReview,
+    clearReview: clearScoreReview,
+    async locate(line, field, note) {
+      if (!Number.isInteger(line) || line < 1 || line > EDITOR.session.getLength()) return;
+      const row = line - 1;
+      const fields = EDITOR.session.getLine(row).split("\t");
+      let column = 0;
+      if (field && fields[field - 1] !== undefined) {
+        column = fields.slice(0, field - 1).reduce((total, token) => total + token.length + 1, 0);
+        if (note > 1) column += [...fields[field - 1].matchAll(/\S+/g)][note - 1]?.index ?? 0;
+      }
+      EDITOR.gotoLine(line, column, true);
+      EDITOR.focus();
+      await locateScoreSourceRow(row, column);
+    },
     open(text, {normalize = true} = {}) {
+      clearScoreReview();
       const source = normalize ? normalizeScoreViewerSource(text) : text;
       if (typeof midiPlayer_progress !== "undefined" && midiPlayer_progress) stop();
       FILEINFO = {};

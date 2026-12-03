@@ -13,5 +13,6 @@ scripts/local/verovio-toolkit*
 /data/
 /tools/node_modules/
 /.venv/
+/.env
 __pycache__/
 *.py[cod]

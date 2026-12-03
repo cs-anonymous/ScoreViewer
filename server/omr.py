@@ -16,10 +16,12 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, StringConstraints, ValidationError
 
+from .omr_assistant import available
+from .omr_chat import ChatRequest, ChatStore, Context, OmrChat, ReviewDecision, domain_key
 from .omr_engine import recognize_pages, stage_source
 from .omr_kern import combine_pages
 
@@ -88,12 +90,16 @@ class OmrJobs:
         self.owner_for = owner_for
         self.wake = threading.Event()
         self.stop = threading.Event()
+        self.chat = OmrChat(ChatStore(self.database), self.prepare_chat_kern, self.validate_chat_kern, self.root)
         self.router = APIRouter(prefix='/api/omr', tags=['omr'])
         routes = [
             ('', self.list_jobs, 'GET'), ('', self.upload, 'POST'),
             ('/{key}', self.detail, 'GET'), ('/{key}/source', self.original, 'GET'),
             ('/{key}/pages/{number}', self.page, 'GET'), ('/{key}/pages/{number}', self.save, 'PUT'),
             ('/{key}/pages/{number}/image', self.image, 'GET'),
+            ('/{key}/pages/{number}/chat', self.chat_page, 'POST'),
+            ('/{key}/pages/{number}/chat', self.chat_state, 'GET'),
+            ('/{key}/pages/{number}/chat/suggestion', self.chat_decision, 'POST'),
             ('/{key}/retry', self.retry, 'POST'), ('/{key}/export', self.export, 'POST'),
         ]
         for path, endpoint, method in routes:
@@ -142,6 +148,8 @@ class OmrJobs:
             if not any(column['name'] == 'owner' for column in db.execute('PRAGMA table_info(jobs)')):
                 db.execute('ALTER TABLE jobs ADD COLUMN owner TEXT')
             db.execute('CREATE INDEX IF NOT EXISTS jobs_owner ON jobs (owner, created_at)')
+        with self.database() as db:
+            self.chat.store.prepare(db)
 
     def start(self):
         self.prepare_database()
@@ -201,7 +209,8 @@ class OmrJobs:
         with self.database() as db:
             job = self.find_job(db, key, owner)
             pages = self.page_list(db, key)
-            return {**self.summary(job, pages), 'pages': [
+            return {**self.summary(job, pages), 'assistant_available': available(),
+                    'chatkit_domain_key': domain_key(), 'pages': [
                 {**dict(page), 'reviewed': bool(page['reviewed']), 'has_text': bool(page['has_text'])}
                 for page in pages
             ]}
@@ -252,6 +261,43 @@ class OmrJobs:
     def page(self, key: str, number: int, request: Request):
         with self.database() as db:
             return page_details(self.find_page(db, key, number, self.owner_for(request)))
+
+    def chat_context(self, key: str, number: int, request: Request, kern=None, automatic=False):
+        owner = self.owner_for(request)
+        with self.database() as db:
+            page = self.find_page(db, key, number, owner)
+            if page['status'] not in ('ready', 'failed'):
+                raise HTTPException(409, 'Wait until this page finishes conversion.')
+        if not available():
+            raise HTTPException(503, 'The OMR assistant has no vision model configured.')
+        return Context(owner, key, number, kern, self.root / key / f'page-{number}.png', automatic)
+
+    async def chat_page(self, key: str, number: int, conversation: ChatRequest, request: Request):
+        context = self.chat_context(key, number, request, conversation.kern, conversation.automatic)
+        return await self.chat.handle(conversation, context)
+
+    def chat_state(self, key: str, number: int, request: Request):
+        if not available():
+            with self.database() as db:
+                self.find_page(db, key, number, self.owner_for(request))
+            return {'available': False}
+        return {'available': True, 'domain_key': domain_key(), **self.chat.state(self.chat_context(key, number, request))}
+
+    def chat_decision(self, key: str, number: int, decision: ReviewDecision, request: Request):
+        self.chat.store.clear_suggestion(self.chat_context(key, number, request), decision.id)
+        return Response(status_code=204)
+
+    def prepare_chat_kern(self, kern):
+        try:
+            return expand_pages([self.validate_score(kern)])[0]
+        except ValueError as exc:
+            raise HTTPException(422, 'Fix the current Kern before asking for a revision.') from exc
+
+    def validate_chat_kern(self, kern):
+        try:
+            combine_pages([self.validate_score(kern)], '', '')
+        except ValueError as exc:
+            raise HTTPException(502, f'The model returned invalid Humdrum. {exc}') from exc
 
     def save(self, key: str, number: int, correction: PageCorrection, request: Request):
         try:
@@ -374,7 +420,7 @@ class OmrJobs:
             self.fail(key, str(exc))
         except Exception:
             LOG.exception('OMR task %s failed', key)
-            self.fail(key, 'Conversion failed. See the ScoreViewer server log.')
+            self.fail(key, 'Conversion failed. See the NotaDance server log.')
         else:
             with self.database() as db:
                 self.update_job_status(db, key)

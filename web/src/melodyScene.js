@@ -506,7 +506,7 @@ export function createMelodyScene(host, { onError = () => {}, onPageChange = () 
   function placeFrame(immediate = false) {
     if (!current) return
     const { anchors, width, height, scale } = current
-    const point = anchors[position?.anchor] ?? anchors[event?.anchor] ?? anchors[event?.measureOn]
+    const point = anchors[event?.anchor] ?? anchors[event?.measureOn]
       ?? (position?.ids ?? event?.active ?? []).map(id => anchors[id]).find(Boolean)
       ?? Object.values(anchors)[0] ?? { x: width / 2, y: height / 2 }
     const [x, y] = pagePoint(current, { ...point, y: point.systemY ?? point.y })
@@ -557,12 +557,11 @@ export function createMelodyScene(host, { onError = () => {}, onPageChange = () 
   function setPosition(next, immediate = false) {
     if (!score) return
     const before = event
-    const previous = position
     position = next
     event = eventAt(events, next.milliseconds)
     const number = event?.page ?? 1
     if (number !== targetPage) nextPage(number, immediate)
-    else if (number === current?.number && (immediate || before !== event || previous?.anchor !== next.anchor)) placeFrame(immediate)
+    else if (number === current?.number && (immediate || before !== event)) placeFrame(immediate)
     invalidate()
   }
 

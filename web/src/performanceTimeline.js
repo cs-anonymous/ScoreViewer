@@ -66,16 +66,16 @@ export function performanceTimeline(alignment, timemap, renderedNotes) {
     coverage: alignment.notes?.length ? notes.length / alignment.notes.length : 0,
     duration: Math.max(anchors.at(-1)[0], furthestEnd),
     atPerformanceTime(seconds) {
+      // Sounding notes can outlast later attacks. Alignment anchors advance
+      // the playhead, and note spans supply the performance highlights.
+      const milliseconds = interpolation(anchors, seconds)
       const last = upperBound(noteTimes, seconds) - 1
-      if (last < 0) return { milliseconds: interpolation(anchors, seconds), ids: alignment.kind === 'beat' ? undefined : [] }
+      if (last < 0) return { milliseconds, ids: alignment.kind === 'beat' ? undefined : [] }
       const active = []
       for (let i = last; i >= 0 && latestEnd[i] > seconds; i--) {
         if (notes[i].end > seconds) active.push(notes[i])
       }
-      const current = active[0]
-      const milliseconds = current?.milliseconds ?? (seconds - notes[last].start < 0.35
-        ? notes[last].milliseconds : interpolation(anchors, seconds))
-      return { milliseconds, ids: [...new Set(active.map(note => note.id))], anchor: current?.id }
+      return { milliseconds, ids: [...new Set(active.map(note => note.id))] }
     },
     atScoreTime(milliseconds, nearSeconds = 0) {
       return (repeats ? closestPass(anchors, milliseconds, nearSeconds) : undefined)

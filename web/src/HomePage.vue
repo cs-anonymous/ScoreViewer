@@ -1,5 +1,6 @@
 <script setup>
 import { AudioLines, ArrowDown, ArrowRight, Brain, LibraryBig, Music2, Piano, ScanLine, SquarePen } from '@lucide/vue'
+import BrandLink from './BrandLink.vue'
 import SignInForm from './SignInForm.vue'
 
 defineProps({
@@ -8,7 +9,7 @@ defineProps({
   checking: Boolean,
   sessionProblem: String,
 })
-defineEmits(['enter'])
+defineEmits(['enter', 'home'])
 
 const features = [
   { icon: LibraryBig, title: 'A Humdrum **kern library', text: 'Organize scores by style, composer, and tags. Store notation, expression markings, and page layout in an editable source. Faithful MusicXML reconstruction is a design goal.' },
@@ -28,8 +29,8 @@ const planned = [
 
 <template>
   <div class="home-page">
-    <header class="home-header">
-      <a class="brand" href="#home-title"><span class="brand-icon"><Music2 :size="20" /></span>ScoreViewer</a>
+    <header class="site-header home-header">
+      <BrandLink @click.exact.prevent="$emit('home')" />
       <nav aria-label="Home navigation">
         <a href="#features">Features</a>
         <a href="#roadmap">Roadmap</a>
@@ -42,9 +43,10 @@ const planned = [
       <section class="home-hero" aria-labelledby="home-title">
         <div class="hero-content">
           <div class="hero-intro">
+            <img class="hero-mark" src="/notadance-mono.svg" alt="" width="64" height="64" />
             <h1 id="home-title">Your sheet music,<br /> <em>in motion.</em></h1>
             <p>A workspace for collecting, editing, and playing scores. Start with a PDF or Humdrum file and follow the performance from engraved notation to 3D.</p>
-            <a href="#features" class="home-more"><ArrowDown :size="16" /> Explore ScoreViewer</a>
+            <a href="#features" class="home-more"><ArrowDown :size="16" /> Explore NotaDance</a>
           </div>
           <div id="access" class="home-access">
             <p v-if="checking" class="access-status" role="status">Checking your session…</p>
@@ -97,7 +99,7 @@ const planned = [
     </main>
 
     <footer class="home-footer">
-      <span>ScoreViewer</span>
+      <span>NotaDance</span>
       <a href="https://github.com/cs-anonymous/ScoreViewer/tree/scoreviewer-app">GitHub <ArrowRight :size="15" /></a>
     </footer>
   </div>
@@ -116,19 +118,18 @@ const planned = [
   background: var(--paper);
   font-family: "Instrument Sans", Inter, system-ui, sans-serif;
 }
-.home-header, .home-hero, .home-section, .home-footer {
-  width: min(100% - 2 * clamp(1rem, 5vw, 4.5rem), 80rem);
+.home-hero, .home-section, .home-footer {
+  width: var(--site-width);
   margin-inline: auto;
 }
 .home-header { display: flex; align-items: center; gap: clamp(1rem, 4vw, 3rem); min-height: 70px; border-bottom: 1px solid var(--rule); }
-.home-header .brand { white-space: nowrap; }
-.home-header .brand-icon { background: var(--ink); border-radius: 8px; }
 .home-header nav { display: flex; gap: clamp(.75rem, 3vw, 2rem); color: var(--soft); font-size: .88rem; }
 .home-entry, .home-more, .home-footer a { display: inline-flex; align-items: center; gap: .55rem; font-weight: 650; font-size: .88rem; }
 .home-entry { margin-left: auto; white-space: nowrap; }
 .home-entry:hover, .home-more:hover, .home-header nav a:hover, .home-footer a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: .22em; }
 .home-hero { padding-top: clamp(1.8rem, 5vw, 4.6rem); }
 .hero-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18rem, 22rem); align-items: center; gap: clamp(1.3rem, 5vw, 5rem); margin-bottom: clamp(1.5rem, 3vw, 2.8rem); }
+.hero-mark { display: block; width: clamp(3rem, 6vw, 4rem); height: auto; margin-bottom: .75rem; }
 .hero-intro h1, .home-section h2 { font-family: "Instrument Serif", "Baskervville", Georgia, serif; font-weight: 400; letter-spacing: -.06em; }
 .hero-intro h1 { font-size: clamp(3.05rem, 7.4vw, 7.7rem); line-height: .91; }
 .hero-intro h1 em { color: var(--accent); font-weight: inherit; }

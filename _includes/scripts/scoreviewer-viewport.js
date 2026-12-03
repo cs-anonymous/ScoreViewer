@@ -75,6 +75,10 @@ function placeScoreViewportCursor(element, system) {
 
 async function locateScoreSource(event) {
   const {row, column} = EDITOR.renderer.screenToTextCoordinates(event.clientX, event.clientY);
+  await locateScoreSourceRow(row, column);
+}
+
+async function locateScoreSourceRow(row, column) {
   const line = EDITOR.session.getLine(row);
   if (scoreViewport.sourceVersion !== scoreViewerRenderVersion) {
     try {

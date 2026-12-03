@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   BookOpen, CodeXml, FilePlus, LibraryBig,
   AudioLines, Columns2, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, Tag, UserRound, X,
@@ -8,6 +8,9 @@ import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
 import PlaybackControls from './PlaybackControls.vue'
 import AccountPage from './AccountPage.vue'
+import OmrAgent from './OmrAgent.vue'
+import { kernChanges, sourceHash } from './kernReview.js'
+import BrandLink from './BrandLink.vue'
 import HomePage from './HomePage.vue'
 import PanelSettings from './PanelSettings.vue'
 import SettingsDropdown from './SettingsDropdown.vue'
@@ -16,7 +19,13 @@ import { useAccount } from './useAccount.js'
 import { usePlayback } from './usePlayback'
 import { loadRecording, recordingUrl } from './recordingPlayback'
 
-const MelodyPage = defineAsyncComponent(() => import('./MelodyPage.vue'))
+const MelodyPage = defineAsyncComponent({
+  loader: () => import('./MelodyPage.vue'),
+  errorComponent: () => h('div', { class: 'melody-load-error', role: 'alert' }, [
+    h('p', 'Melody could not load. Refresh to get the latest version.'),
+    h('button', { class: 'secondary', onClick: () => location.reload() }, 'Refresh page'),
+  ]),
+})
 
 const editor = ref(null)
 const workspace = ref(null)
@@ -69,7 +78,6 @@ const omrTask = computed(() => route.value.split('/')[2] || null)
 const melodyRoute = computed(() => route.value === '/melody' || route.value.startsWith('/melody/'))
 const accountRoute = computed(() => route.value === '/account')
 const reader = computed(() => route.value === '/reader' || melodyRoute.value)
-const showMelodySource = computed(() => pageSettings.value.melody?.showSource === true)
 const melodyPage = ref({ page: 0, pages: 0 })
 const settingsSection = computed(() => melodyRoute.value ? 'melody' : omrRoute.value ? 'omr' : route.value === '/library' ? 'library' : 'reader')
 const settingsTitle = computed(() => ({ melody: 'Melody', omr: 'OMR', library: 'Library', reader: 'Reader' })[settingsSection.value] + ' settings')
@@ -125,7 +133,7 @@ function bridge() {
 
 function applyPreferences() {
   if (ready.value && reader.value && !melodyRoute.value) bridge()?.setOptions?.({
-    showSource: preferences.value.showSource && !focus.value,
+    showSource: Boolean(current.value?.agentPreview || current.value?.agentSource) || (preferences.value.showSource && !focus.value),
     compactSource: preferences.value.compactSource,
     breaks: preferences.value.breaks, zoom: preferences.value.zoom,
     readingMode: preferences.value.readingMode, pagesPerRow: preferences.value.pagesPerRow, paper: 'light',
@@ -176,7 +184,7 @@ function followPosition(force = false, anchor) {
   const playbackTime = position.value * 1000
   if (!force && Math.abs(playbackTime - lastFollowTime) < 32) return
   lastFollowTime = playbackTime
-  bridge()?.followTime?.(milliseconds, { force, playing: audio.state.playing, ids: match?.ids, anchor: anchor ?? match?.anchor })
+  bridge()?.followTime?.(milliseconds, { force, playing: audio.state.playing, ids: match?.ids, anchor })
 }
 
 function onPlaybackTime(seconds, playing) {
@@ -287,6 +295,13 @@ function navigate(path, leavingChecked = false) {
   setRoute()
 }
 
+function goHome() {
+  navigate('/')
+  if (route.value !== '/') return
+  if (location.hash || location.search) history.pushState(null, '', '/')
+  void nextTick(() => window.scrollTo(0, 0))
+}
+
 function updateRoute() {
   if (route.value !== location.pathname && omr.value?.canLeave?.() === false) {
     history.pushState(null, '', route.value)
@@ -327,8 +342,11 @@ function toggleMelody() {
 }
 
 function toggleSource() {
-  if (melodyRoute.value) {
-    setPageSettings('melody', { showSource: !showMelodySource.value })
+  if (current.value?.agentPreview) return
+  if (current.value?.agentSource) {
+    current.value.agentSource = false
+    setReader({ showSource: false })
+    applyPreferences()
   } else setReader({ showSource: !preferences.value.showSource })
 }
 
@@ -426,11 +444,62 @@ function request(method, data) {
 
 function syncText() {
   const tab = current.value
+  if (tab?.agentPreview) return false
   const text = bridge()?.getText()
   if (!tab || typeof text !== 'string' || text === tab.text) return false
   tab.text = text
   tab.dirty = !tab.id || text !== tab.baseline
   return true
+}
+
+function renderAgentText(tab, source) {
+  clearRecordings()
+  resetPlayback()
+  rendered.value = false
+  renderProblem.value = ''
+  const viewer = bridge()
+  applyPreferences()
+  viewer.open(source)
+  if (tab.agentPreview) {
+    viewer.showReview(kernChanges(viewer.formatSourceForEditor(tab.agentPreview.base), viewer.getSourceText()))
+  } else {
+    syncText()
+    void loadRecordings()
+  }
+}
+
+function previewScoreDraft(review) {
+  syncText()
+  const tab = current.value
+  if (!tab || busy.value || tab.text !== review.base) return
+  tab.agentPreview = review
+  renderAgentText(tab, review.kern)
+}
+
+function decideScoreDraft(accept) {
+  const tab = current.value
+  const review = tab?.agentPreview
+  if (!review) return
+  tab.agentPreview = null
+  if (accept) tab.agentSource = true
+  renderAgentText(tab, accept ? review.kern : review.base)
+}
+
+async function locateScoreReference({ line, field, note, signature }) {
+  const tab = current.value
+  if (!tab) return
+  const source = bridge()?.getText()
+  const row = source?.split('\n')[line - 1]
+  if (row === undefined) return
+  const hash = await sourceHash(row)
+  if (current.value !== tab) return
+  if (hash?.slice(0, 16) !== signature || source !== bridge()?.getText()) {
+    feedback.value = 'This reference is from an earlier version of the score.'
+    return
+  }
+  tab.agentSource = true
+  applyPreferences()
+  await bridge()?.locate(line, field, note)
 }
 
 function activate(tab, showMelody = false) {
@@ -460,7 +529,9 @@ function activate(tab, showMelody = false) {
     if (tab.baseline === undefined) tab.baseline = text
     tab.text = text
     tab.dirty = !tab.id || text !== tab.baseline
-    void loadRecordings()
+    applyPreferences()
+    if (tab.agentPreview) renderAgentText(tab, tab.agentPreview.kern)
+    else void loadRecordings()
   } catch (error) {
     renderProblem.value = error.message
   }
@@ -537,7 +608,8 @@ async function importFile(event) {
     if (!/^(?:\*\*kern|\*clef)/m.test(text)) throw new Error('Choose a Humdrum or Transcoda .krn file.')
     const title = text.match(/^!!!OTL:[ \t]*(.+)$/m)?.[1].trim() || file.name.replace(/\.[^.]+$/, '')
     const composer = text.match(/^!!!COM:[ \t]*(.+)$/m)?.[1].trim() || ''
-    addTab({ text, title, composer, tags: tagsFrom(text, ['Humdrum']) })
+    const fingerprint = await sourceHash(text)
+    addTab({ text, title, composer, fingerprint, tags: tagsFrom(text, ['Humdrum']) })
   } catch (error) {
     problem.value = error.message
   }
@@ -552,7 +624,7 @@ function showSaveDialog() {
 }
 
 async function save(copy = false) {
-  if (!current.value || busy.value || (!copy && dialog.value.open)) return
+  if (!current.value || current.value.agentPreview || busy.value || (!copy && dialog.value.open)) return
   const tab = current.value
   syncText()
   if (!copy && !tab.writable) {
@@ -587,11 +659,13 @@ async function save(copy = false) {
 }
 
 function editTags() {
+  if (current.value?.agentPreview) return
   tagsInput.value = currentTags.value.join(', ')
   tagsDialog.value.showModal()
 }
 
 function updateTags() {
+  if (current.value?.agentPreview) return
   bridge()?.setTags?.(tagsInput.value.split(',').map(tag => tag.trim()).filter(Boolean))
   syncText()
   tagsDialog.value.close()
@@ -765,11 +839,11 @@ onBeforeUnmount(() => {
 
 <template>
   <HomePage v-if="!account || route === '/'" :user="account" :change-session="homeSession" :checking="sessionLoading"
-    :session-problem="homeSessionProblem" @enter="navigate('/reader')" />
+    :session-problem="homeSessionProblem" @enter="navigate('/reader')" @home="goHome" />
 
   <div v-if="account" v-show="route !== '/'" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader }">
-    <header class="app-header">
-      <a class="brand" href="/" @click.prevent="navigate('/')"><span class="brand-icon"><Music2 :size="19" /></span>ScoreViewer</a>
+    <header class="site-header app-header">
+      <BrandLink @click.exact.prevent="goHome" />
       <nav aria-label="Main navigation">
         <a href="/reader" :aria-current="reader ? 'page' : undefined" @click.prevent="navigate('/reader')"><BookOpen :size="17" /> Reader</a>
         <a href="/library" :aria-current="route === '/library' ? 'page' : undefined" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Library</a>
@@ -781,14 +855,14 @@ onBeforeUnmount(() => {
           <BookOpen v-if="melodyRoute" :size="18" /><AudioLines v-else :size="18" /><span>{{ melodyRoute ? 'Score' : 'Melody' }}</span>
         </button>
         <template v-if="reader && current">
-          <button type="button" class="icon-button" :aria-pressed="melodyRoute ? showMelodySource : preferences.showSource" title="Toggle source" aria-label="Toggle source" @click="toggleSource"><CodeXml :size="19" /></button>
+          <button v-if="!melodyRoute" type="button" class="icon-button" :aria-pressed="Boolean(current.agentPreview || current.agentSource || preferences.showSource)" title="Toggle source" aria-label="Toggle source" @click="toggleSource"><CodeXml :size="19" /></button>
           <button type="button" class="icon-button" title="Fullscreen" aria-label="Fullscreen" @click="toggleFullscreen"><Maximize :size="17" /></button>
           <template v-if="!melodyRoute">
-            <button type="button" class="icon-button score-shortcut" title="Edit tags" aria-label="Edit tags" @click="editTags"><Tag :size="18" /></button>
+            <button type="button" class="icon-button score-shortcut" title="Edit tags" aria-label="Edit tags" :disabled="Boolean(current.agentPreview)" @click="editTags"><Tag :size="18" /></button>
             <button type="button" class="icon-button score-shortcut" :aria-label="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" :title="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" @click="setReader({ readingMode: preferences.readingMode === 'scroll' ? 'page' : 'scroll' })">
               <Columns2 v-if="preferences.readingMode === 'scroll'" :size="17" /><Rows2 v-else :size="17" />
             </button>
-            <button type="button" class="icon-button" :title="current.writable ? 'Save' : 'Save to library'" :aria-label="current.writable ? 'Save' : 'Save to library'" :disabled="busy || (current.writable && !current.dirty)" @click="save()"><Save :size="19" /></button>
+            <button type="button" class="icon-button" :title="current.writable ? 'Save' : 'Save to library'" :aria-label="current.writable ? 'Save' : 'Save to library'" :disabled="Boolean(current.agentPreview) || busy || (current.writable && !current.dirty)" @click="save()"><Save :size="19" /></button>
           </template>
         </template>
         <SettingsDropdown v-if="!accountRoute" :title="settingsTitle" :route-key="route">
@@ -819,16 +893,6 @@ onBeforeUnmount(() => {
       :settings="pageSettings.omr" @navigate="navigate" @open-score="openOmrScore" />
 
     <main v-show="reader" class="reader">
-      <div v-if="tabs.length" class="tab-strip" aria-label="Open scores">
-        <div v-for="tab in tabs" :key="tab.key" class="score-tab" :class="{ active: activeKey === tab.key }">
-          <button type="button" class="tab-label" :aria-current="activeKey === tab.key ? 'true' : undefined" :title="tab.title" @click="activate(tab, melodyRoute)">
-            <Music2 :size="14" /><span>{{ tab.title }}</span><span v-if="tab.dirty" class="unsaved-dot" title="Unsaved changes"><span class="sr-only">Unsaved changes</span></span>
-          </button>
-          <button class="tab-close icon-button" type="button" :aria-label="'Close ' + tab.title" @click="closeTab(tab)"><X :size="15" /></button>
-        </div>
-        <a class="icon-button add-tab" href="/library" title="Open a score" aria-label="Open another score" @click.prevent="navigate('/library')"><Plus :size="18" /></a>
-      </div>
-
       <div v-if="current && ((!melodyRoute && renderProblem) || audio.state.error)" class="notice warning" role="alert">
         <span>{{ audio.state.error || renderProblem }}</span>
         <button v-if="!melodyRoute && renderProblem && !preferences.showSource" class="text-button" type="button" @click="setReader({ showSource: true })">Open source</button>
@@ -837,12 +901,19 @@ onBeforeUnmount(() => {
       <div class="score-stage" :class="{ 'empty-stage': !current, 'melody-mode': melodyRoute }">
         <iframe ref="editor" class="reader-engine" :class="{ 'reader-engine-background': melodyRoute }"
           src="/vhv/?scoreviewer=1&workspace=reader" title="Humdrum score editor" allow="autoplay" :aria-hidden="!current || melodyRoute" :tabindex="melodyRoute ? -1 : undefined" />
-        <div v-if="melodyRoute" class="melody-workspace">
-          <textarea v-if="current && showMelodySource && !focus" class="melody-source" aria-label="Read-only Humdrum source"
-            :value="current.text" readonly wrap="off" spellcheck="false" />
+        <div v-if="melodyRoute && current" class="melody-workspace">
           <MelodyPage :text="current?.text" :settings="pageSettings.melody" :position="position"
             :playing="audio.state.playing" :timeline="performance?.timeline" :recording-selected="Boolean(performance)"
             @page="melodyPage = $event" />
+        </div>
+        <div v-if="tabs.length" class="tab-strip" aria-label="Open scores">
+          <div v-for="tab in tabs" :key="tab.key" class="score-tab" :class="{ active: activeKey === tab.key }">
+            <button type="button" class="tab-label" :aria-current="activeKey === tab.key ? 'true' : undefined" :title="tab.title" @click="activate(tab, melodyRoute)">
+              <Music2 :size="14" /><span>{{ tab.title }}</span><span v-if="tab.dirty" class="unsaved-dot" title="Unsaved changes"><span class="sr-only">Unsaved changes</span></span>
+            </button>
+            <button class="tab-close icon-button" type="button" :aria-label="'Close ' + tab.title" @click="closeTab(tab)"><X :size="15" /></button>
+          </div>
+          <a class="icon-button add-tab" href="/library" title="Open a score" aria-label="Open another score" @click.prevent="navigate('/library')"><Plus :size="18" /></a>
         </div>
         <div v-if="!current" class="reader-empty">
           <span class="empty-icon"><BookOpen :size="33" :stroke-width="1.5" /></span>
@@ -859,6 +930,10 @@ onBeforeUnmount(() => {
           @toggle="togglePlayback" @recordings="openRecordings" @rate="rate = $event" @seek="movePosition($event, true)">
           <button v-if="focus" class="icon-button" type="button" title="Exit fullscreen" aria-label="Exit fullscreen" @click="toggleFullscreen"><Minimize :size="18" /></button>
         </PlaybackControls>
+        <OmrAgent v-if="route === '/reader' && current && !focus" :key="current.key"
+          :endpoint="'/api/scores/' + encodeURIComponent(current.id || 'local-' + (current.fingerprint || current.key)) + '/chat'"
+          :text="current.text" :ready="ready" :busy="busy" :preview="current.agentPreview"
+          @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" />
       </div>
     </main>
 

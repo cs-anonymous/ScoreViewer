@@ -146,6 +146,34 @@ body.scoreviewer-embedded,
 	pointer-events: none;
 }
 
+.scoreviewer-omr #input {
+	width: 43% !important;
+}
+
+.scoreviewer-omr #splitter {
+	display: none;
+}
+
+.scoreviewer-omr #output-container {
+	left: 43% !important;
+	border-left: 1px solid #dce3ed;
+}
+
+.ace_marker-layer .scoreviewer-review-added {
+	position: absolute;
+	background: rgba(46, 160, 67, .22);
+	border-left: 2px solid #2e8e47;
+}
+
+.scoreviewer-review-removed {
+	background: rgba(248, 81, 73, .18);
+	border-left: 2px solid #c93b39;
+	color: #9c2725;
+	white-space: pre;
+	tab-size: 4;
+	pointer-events: none;
+}
+
 .scoreviewer-embedded[data-paper="sepia"] #output-container,
 .scoreviewer-embedded[data-paper="warm"] #output-container {
 	background: #faf2de;

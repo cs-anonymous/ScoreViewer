@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-labelledby="title">
+  <title id="title">NotaDance</title>
+  <rect width="100" height="100" rx="23" fill="#301D52"/>
+  <path d="M33 73V29.5Q33 26 36.5 30.5L63.5 69.5Q67 74 67 70.5V27"
+        fill="none" stroke="#FFF6E8" stroke-width="8.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="27" cy="73" rx="12.4" ry="8.4" transform="rotate(-27 27 73)" fill="#FFF6E8"/>
+  <ellipse cx="73" cy="27" rx="12.4" ry="8.4" transform="rotate(-27 73 27)" fill="#D9BCFF"/>
+</svg>

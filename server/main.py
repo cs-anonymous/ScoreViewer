@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Annotated, Iterable, Literal
 from uuid import uuid4
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from filelock import FileLock
 from pydantic import BaseModel, StringConstraints, field_validator
@@ -21,10 +22,13 @@ from starlette.concurrency import run_in_threadpool
 
 from .accounts import Accounts
 from .omr import OmrJobs
+from .omr_assistant import available as assistant_available
+from .omr_chat import ChatRequest, Context, ReviewDecision, domain_key
 from .recordings import catalog_sources, recordings_for
 
 
 ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT / '.env')
 DATA = Path(os.environ.get('SCOREVIEWER_DATA_DIR', ROOT / 'data')).expanduser().resolve()
 MANAGED = DATA / 'scores'
 SAMPLES = ROOT / 'server' / 'samples'
@@ -211,7 +215,7 @@ async def lifespan(app: FastAPI):
         omr.close()
 
 
-app = FastAPI(title='ScoreViewer', lifespan=lifespan)
+app = FastAPI(title='NotaDance', lifespan=lifespan)
 app.include_router(accounts.router)
 app.include_router(omr.router)
 
@@ -237,8 +241,13 @@ async def account_api_requests(request: Request, call_next):
                                 headers={'Cache-Control': 'private, no-store'})
     if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
         origin = request.headers.get('origin')
-        if origin and origin != f'{request.url.scheme}://{request.url.netloc}':
-            return JSONResponse({'detail': 'Open ScoreViewer to make this change.'}, status_code=403)
+        fetch_site = request.headers.get('sec-fetch-site')
+        expected_origin = f'{request.url.scheme}://{request.url.netloc}'
+        # Browsers determine this header before a proxy can rewrite the URL.
+        if fetch_site in {'cross-site', 'same-site'} or (
+            origin and origin != expected_origin and fetch_site != 'same-origin'
+        ):
+            return JSONResponse({'detail': 'Open NotaDance to make this change.'}, status_code=403)
     response = await call_next(request)
     response.headers['Cache-Control'] = 'private, no-store'
     return response
@@ -287,6 +296,36 @@ def list_scores(request: Request):
 @app.get('/api/scores/{key}')
 def get_score(key: str, request: Request):
     return find_score(key, accounts.owner(request)).detail()
+
+
+def reader_chat_context(key, request, kern=None):
+    owner = accounts.owner(request)
+    if not re.fullmatch(r'local-(?:[0-9a-f]{64}|[0-9a-f-]{36})', key):
+        find_score(key, owner)
+    return Context(owner, 'reader:' + key, 0, kern)
+
+
+@app.get('/api/scores/{key}/chat')
+def reader_chat_state(key: str, request: Request):
+    context = reader_chat_context(key, request)
+    settings = {'available': assistant_available(), 'domain_key': domain_key()}
+    return {**settings, **(omr.chat.state(context) if settings['available'] else {})}
+
+
+@app.post('/api/scores/{key}/chat')
+async def reader_chat(key: str, conversation: ChatRequest, request: Request):
+    context = await run_in_threadpool(reader_chat_context, key, request, conversation.kern)
+    if not assistant_available():
+        raise HTTPException(503, 'The score assistant has no model configured.')
+    if conversation.automatic:
+        raise HTTPException(422, 'Enter a question about this score.')
+    return await omr.chat.handle(conversation, context)
+
+
+@app.post('/api/scores/{key}/chat/suggestion', status_code=204)
+def reader_chat_decide(key: str, decision: ReviewDecision, request: Request):
+    omr.chat.store.clear_suggestion(reader_chat_context(key, request), decision.id)
+    return Response(status_code=204)
 
 
 def declared_sources(text: str) -> tuple[tuple[str, str], ...]:
@@ -400,12 +439,13 @@ else:
 @app.get('/omr', include_in_schema=False)
 @app.get('/melody', include_in_schema=False)
 @app.get('/reader', include_in_schema=False)
+@app.get('/index.html', include_in_schema=False)
 @app.get('/', include_in_schema=False)
 def web_app():
     index = WEB / 'index.html'
     if not index.is_file():
         raise HTTPException(503, 'Build the Vue app before opening the library.')
-    return FileResponse(index)
+    return FileResponse(index, headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/omr/{task_id}', include_in_schema=False)

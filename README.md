@@ -1,6 +1,6 @@
-# ScoreViewer
+# NotaDance
 
-ScoreViewer serves a Vue score library and the Verovio Humdrum Viewer editor from one FastAPI application. The original VHV editing commands remain available inside the editor at `/vhv/`.
+NotaDance serves a Vue score library and the Verovio Humdrum Viewer editor from one FastAPI application. The original VHV editing commands remain available inside the editor at `/vhv/`.
 
 ## Run locally
 
@@ -15,9 +15,9 @@ npm --prefix web run build
 python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 ```
 
-Open [ScoreViewer on port 8765](http://127.0.0.1:8765). For an SSH workspace, forward that port in VS Code. The build requires Node.js 20.19+ or 22.12+.
+Open [NotaDance on port 8765](http://127.0.0.1:8765). For an SSH workspace, forward that port in VS Code. The build requires Node.js 20.19+ or 22.12+.
 
-Built-in examples include a compact Transcoda score. Open it from the library or import a local `.krn` file. Reader's **Compact Kern notation** uses Transcoda's chord-duration shorthand and empty **kern** cells for null tokens. Editing preserves the Humdrum headers, spines, expression markings, and line numbers. ScoreViewer expands the shorthand when rendering or saving standard Humdrum. The editor also reads page breaks and page geometry from `!!!KERN-LAYOUT:` reference records.
+Built-in examples include a compact Transcoda score. Open it from the library or import a local `.krn` file. Reader's **Compact Kern notation** uses Transcoda's chord-duration shorthand and empty **kern** cells for null tokens. Editing preserves the Humdrum headers, spines, expression markings, and line numbers. NotaDance expands the shorthand when rendering or saving standard Humdrum. The editor also reads page breaks and page geometry from `!!!KERN-LAYOUT:` reference records.
 
 The reader opens scores in tabs and restores their position when switching back. It starts in vertical scroll mode and fits one page per row to the available width. Change **Pages per row** in **Reader settings** to show up to four pages side by side. Pinch on a touch screen or use a trackpad pinch or Ctrl/Command-scroll over the score to zoom. In horizontal paging mode, swipe right to advance or left to go back.
 
@@ -39,7 +39,7 @@ The score-first reader, nearby page controls and tag filters draw on [Piascore's
 
 ## Melody
 
-Open a Library score in Reader and click **Melody** to switch the current tab to the three-dimensional view. Both views share the tabs, recording, speed, and playhead. In Melody, the source pane is read-only. **Original pages** uses the score's encoded pagination when available. **Single line** lays out the entire score as one continuous system. The camera follows the performance in either layout, including after a timeline seek or layout change.
+Open a Library score in Reader and click **Melody** to switch the current tab to the three-dimensional view. Both views share the tabs, recording, speed, and playhead. Click **Score** to return to Reader for Kern editing. **Original pages** uses the score's encoded pagination when available. **Single line** lays out the entire score as one continuous system. The camera follows the performance in either layout, including after a timeline seek or layout change.
 
 The player starts with Score MIDI and uses the Reader's SoundFont and playback speed. Choose a linked performance to use its MIDI and alignment. MIDI without alignment is playable with a stationary score. The browser needs WebGL 2 for the 3D stage. [Melody project](https://github.com/cs-anonymous/melody)
 
@@ -51,11 +51,11 @@ If this installation contains personal scores or OMR tasks created before accoun
 
 ## OMR
 
-Open [OMR](http://127.0.0.1:8765/omr) to upload a PDF, PNG, JPEG, or WebP. Each upload has a persistent task URL and page-by-page progress. Compare the original page with the rendered score, switch to **Kern** to edit the source, and choose **Save draft** or **Mark reviewed**. Failed pages can be retried or corrected manually. **Export to Library** saves a single editable Humdrum score with the source page breaks and opens it in Reader. Later exports create separate copies when their content or metadata changes.
+Open [OMR](http://127.0.0.1:8765/omr) to upload a PDF, PNG, JPEG, or WebP. Each upload has a persistent task URL and page-by-page progress. The original, editable **Kern**, and rendered score are visible together. Choose **Save draft** or **Mark reviewed** when you finish editing. Failed pages can be retried or corrected manually. **Export to Library** saves a single editable Humdrum score with the source page breaks and opens it in Reader. Later exports create separate copies when their content or metadata changes.
 
 The server stores originals, page previews, recognition results, and corrections in `data/omr/`. Files may be up to 50 MiB, with up to 100 pages per PDF. Install Poppler (`pdfinfo` and `pdftoppm`) for PDF uploads.
 
-Set up the [Transcoda V2.1 inference environment](https://github.com/btrkeks/transcoda#quickstart) in an adjacent `transcoda` checkout. ScoreViewer runs recognition locally using that checkout's `.venv` when available. The worker uses CPU by default and can be configured with:
+Set up the [Transcoda V2.1 inference environment](https://github.com/btrkeks/transcoda#quickstart) in an adjacent `transcoda` checkout. NotaDance runs recognition locally using that checkout's `.venv` when available. The worker uses CPU by default and can be configured with:
 
 | Environment variable | Purpose |
 | --- | --- |
@@ -66,6 +66,14 @@ Set up the [Transcoda V2.1 inference environment](https://github.com/btrkeks/tra
 | `SCOREVIEWER_TRANSCODA_THREADS` | CPU threads per model worker, default 4 |
 
 The published Transcoda weights are licensed under [CC BY-NC 4.0](https://huggingface.co/btrkeks/transcoda-v2.1). Dynamics, fingerings, and other performance markings can require manual correction.
+
+### OMR assistant
+
+Opening a recognized page for the first time automatically asks the assistant to compare the original with the current Kern and restore missing markings. The chat button opens the project's OpenAI ChatKit conversation. For each turn NotaDance sends the selected page image, current Kern (including unsaved edits), and up to six recent messages to the configured vision provider.
+
+Suggestions preview directly in the editor and rendered score, with green added lines and red deleted lines. **Apply to editor** accepts the changes as edits. **Revert** restores the previous draft. **Save draft** persists accepted OMR changes. Reader has its own conversation for each score and supports analysis, edit suggestions, and links to Kern lines and notes.
+
+Set `SCOREVIEWER_OMR_AI_MODEL` to a vision model that supports JSON mode over Chat Completions. Put `SCOREVIEWER_OMR_AI_KEY` in the project root’s server-side `.env` for an authenticated provider. The default API base URL is `https://api.openai.com/v1`. Set `SCOREVIEWER_OMR_AI_URL` to use a different OpenAI-compatible API. For a deployed site, set `SCOREVIEWER_CHATKIT_DOMAIN_KEY` to your registered ChatKit domain key.
 
 ## Upstream Verovio Humdrum Viewer
 

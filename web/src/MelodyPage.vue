@@ -41,7 +41,6 @@ function follow(immediate = false) {
     milliseconds: match?.milliseconds ?? seconds * 1000,
     seconds,
     ids: match?.ids,
-    anchor: match?.anchor,
     playing: props.playing && !stationary,
   }, immediate)
 }

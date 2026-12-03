@@ -49,7 +49,7 @@ def main() -> None:
     with accounts.database() as db:
         account = db.execute('SELECT id FROM accounts WHERE username = ?', (args.username,)).fetchone()
     if account is None:
-        parser.error('Create the account in ScoreViewer first.')
+        parser.error('Create the account in NotaDance first.')
 
     omr.prepare_database()
     with FileLock(omr.root / 'ownership.lock'):
