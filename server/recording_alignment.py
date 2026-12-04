@@ -237,6 +237,10 @@ def build_alignment(
             notes = asap_notes(anchors, score.notes, performance.notes)
             kind = 'inferred' if notes and len(notes) >= .55 * len(score.notes) else 'beat'
 
+    return serialize_alignment(kind, score, performance, notes, anchors)
+
+
+def serialize_alignment(kind, score, performance, notes, anchors):
     return {
         'kind': kind,
         'scoreNotes': [(note.beat, note.pitch) for note in score.notes],

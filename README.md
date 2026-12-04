@@ -73,7 +73,13 @@ The published Transcoda weights are licensed under [CC BY-NC 4.0](https://huggin
 
 Proposed changes appear in the editor and rendered score as each page finishes, with green added lines and red deleted lines. **Apply to project** saves the reviewed pages in one transaction. Draft edits stay available while switching pages. **Save all drafts** saves them together. The export dialog accepts a range of recognized pages, even while recognition is still running. Reader has its own conversation for each score and supports analysis, edit suggestions, and links to Kern lines and notes.
 
-Set `SCOREVIEWER_OMR_AI_MODEL` to a vision model that supports JSON mode over Chat Completions. Put `SCOREVIEWER_OMR_AI_KEY` in the project root’s server-side `.env` for an authenticated provider. The default API base URL is `https://api.openai.com/v1`. Set `SCOREVIEWER_OMR_AI_URL` to use a different OpenAI-compatible API. For a deployed site, set `SCOREVIEWER_CHATKIT_DOMAIN_KEY` to your registered ChatKit domain key.
+Set `SCOREVIEWER_OMR_AI_MODEL` to a vision model that supports JSON mode over Chat Completions. Put `SCOREVIEWER_OMR_AI_KEY` in the project root’s server-side `.env` for an authenticated provider. The default API base URL is `https://api.openai.com/v1`. Set `SCOREVIEWER_OMR_AI_URL` to use a different OpenAI-compatible API. The site serves the chat interface directly and streams page-review completions from the provider. For model requests the server resizes the original page preview to a maximum long edge of 1920 pixels and compresses it, keeping the uploaded source and Transcoda input at their original resolution.
+
+### MuseAgent and INSPIRE
+
+Reader conversations use the open score. The Kern preview marks removed lines in red and additions in green. **Apply to editor** keeps the proposal as a draft. Save shared scores with **Save to library** to create a private copy. Library conversations query score metadata available to the signed-in account. OMR conversations use the current project.
+
+**Synthesize with INSPIRE** renders the current Kern as expressive piano MIDI. Confirm the request to save the recording with the score in **My Library**. A shared score or an unsaved revision is saved as a private copy. Play the result under **Recordings**. Set `SCOREVIEWER_INSPIRE_DIR` to the INSPIRE checkout, `SCOREVIEWER_INSPIRE_PYTHON` to its Python interpreter, and `SCOREVIEWER_INSPIRE_CHECKPOINT` to the published Pianist Transformer rendering checkpoint directory. Set `SCOREVIEWER_INSPIRE_DEVICE` to override the CPU default.
 
 ## Upstream Verovio Humdrum Viewer
 

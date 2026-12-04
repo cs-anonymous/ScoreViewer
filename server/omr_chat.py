@@ -2,7 +2,6 @@
 
 import json
 import hashlib
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,15 +22,11 @@ from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field, PositiveInt, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from .omr_assistant import AssistantMessage, AssistantRequest, ChatText, KernText, proofread
+from .omr_assistant import AssistantMessage, AssistantRequest, ChatText, KernText, answer_without_score, proofread
 
 
 ITEM = TypeAdapter(ThreadItem)
 AUTO_PROMPT = '请对照原谱第 {page} 页，在现有 Kern 上补齐力度、渐强渐弱、文字、重音、连音线、延音线和高八度记号。'
-
-
-def domain_key() -> str:
-    return os.environ.get('SCOREVIEWER_CHATKIT_DOMAIN_KEY', 'local-dev')
 
 
 class ReviewRange(BaseModel):
@@ -64,6 +59,9 @@ class Context:
     image: Path | None = None
     automatic: bool = False
     start_project_review: Callable[[str], object] | None = None
+    workspace: str = 'omr'
+    catalog: Callable[[], list[dict]] | None = None
+    inspire_available: bool = False
 
     @property
     def scope(self) -> tuple[str, str, int]:
@@ -366,7 +364,7 @@ class OmrChat(ChatKitServer[Context]):
                 yield ErrorEvent(message='Enter a request of 1–4,000 characters.')
                 return
             return
-        if not context.kern:
+        if not context.kern and context.workspace in ('omr', 'reader', 'melody'):
             yield ErrorEvent(message='Open a page with editable Kern to start.')
             return
         previous = await self.store.load_thread_items(thread.id, input_user_message.id, 6, 'desc', context)
@@ -384,13 +382,36 @@ class OmrChat(ChatKitServer[Context]):
                 # Keep provider history in plain text even when a response contains Markdown.
                 history.append(AssistantMessage(role=role, content=content[:4000]))
 
+        if context.workspace in ('library', 'general'):
+            yield ProgressUpdateEvent(text='Searching library metadata…' if context.catalog else 'Preparing a reply…')
+            try:
+                question = ChatPrompt(question=question).question
+                catalog = await run_in_threadpool(context.catalog) if context.catalog else None
+                reply = await run_in_threadpool(answer_without_score, question, history, catalog)
+            except HTTPException as exc:
+                yield ErrorEvent(message=str(exc.detail), allow_retry=True)
+                return
+            except ValidationError:
+                yield ErrorEvent(message='Enter a request of 1–4,000 characters.')
+                return
+            allowed = {row['id']: row['title'].replace('[', '(').replace(']', ')') for row in catalog or []}
+            links = [f"[Open {allowed[key]}](chatkit-link://score?id={key})"
+                     for key in dict.fromkeys(reply.scores) if key in allowed]
+            yield ThreadItemDoneEvent(item=self.reply_item(thread, context, reply.message, links))
+            return
+
         yield ProgressUpdateEvent(text='Comparing the original and Kern…' if context.image else 'Reading the score…')
         try:
             request = AssistantRequest(question=question, kern=context.kern, history=history)
             normalized = await run_in_threadpool(self.prepare, context.kern)
             last = thread.metadata.get('pages', {}).get(str(context.page), {}).get('suggestion')
             prior_draft = last['kern'] if last and last['kern'] != normalized else None
-            reply = await run_in_threadpool(proofread, context.image, context.page, normalized, request, prior_draft)
+            reply = await run_in_threadpool(
+                proofread, context.image, context.page, normalized, request, prior_draft,
+                read_only=context.workspace == 'melody',
+            )
+            if context.workspace == 'melody':
+                reply.kern = None
             if reply.kern:
                 await run_in_threadpool(self.validate, reply.kern)
         except HTTPException as exc:
@@ -403,16 +424,22 @@ class OmrChat(ChatKitServer[Context]):
         suggestion = {'kern': reply.kern, 'base': context.kern, 'id': uuid4().hex, 'message': reply.message} if reply.kern and reply.kern != normalized else None
         if suggestion or context.automatic:
             await run_in_threadpool(self.store.save_review, thread.id, context, suggestion)
-        message = reply.message
-        if context.image is None:
-            links = source_links(reply.locations, normalized)
-            if links:
-                message += '\n\n' + ' · '.join(links)
-        yield ThreadItemDoneEvent(item=AssistantMessageItem(
+        links = source_links(reply.locations, normalized) if context.workspace == 'reader' else []
+        if context.workspace in ('reader', 'melody') and reply.synthesize:
+            if context.inspire_available:
+                links.append(f'[Synthesize with INSPIRE](chatkit-link://inspire?signature={hashlib.sha256(context.kern.encode()).hexdigest()})')
+            else:
+                reply.message += '\n\nINSPIRE is unavailable on this server.'
+        yield ThreadItemDoneEvent(item=self.reply_item(thread, context, reply.message, links))
+
+    def reply_item(self, thread, context, message, links):
+        if links:
+            message += '\n\n' + ' · '.join(links)
+        return AssistantMessageItem(
             id=self.store.generate_item_id('message', thread, context),
             thread_id=thread.id, created_at=datetime.now(timezone.utc),
             content=[AssistantMessageContent(text=message)],
-        ))
+        )
 
 
 def source_links(locations, source):

@@ -17,12 +17,12 @@ const features = [
   { icon: ScanLine, title: 'Turn scans into scores', text: 'Upload a PDF or image to Transcoda. Compare the result with the original, correct each page, and save it to your library.' },
   { icon: AudioLines, title: 'Hear aligned performances', text: 'Choose a linked PianoCoRe or ASAP performance when available. Use the same recording in Reader and Melody.' },
   { icon: Music2, title: 'Melody 3D', text: 'Let the WebGL camera follow the selected performance across original pages or one continuous system.' },
+  { icon: Brain, title: 'MuseAgent', text: 'Ask about a score, review suggested Kern edits, or search Library metadata.' },
+  { icon: AudioLines, title: 'INSPIRE synthesis', text: 'Generate expressive MIDI and save it privately with the score for playback.' },
 ]
 
 const planned = [
   { icon: SquarePen, title: 'On-score annotations', text: 'Add note colors, fingerings, and shared chord or practice notes directly on the score, with annotations stored in Kern.' },
-  { icon: Brain, title: 'MuseAgent', text: 'Discuss the score with an assistant that can analyze tonality, structure, and expressive character.' },
-  { icon: AudioLines, title: 'INSPIRE synthesis', text: 'Generate expressive MIDI performances and save them with the score for later playback and visualization.' },
   { icon: Piano, title: 'Piano waterfall', text: 'Follow the performance with falling notes and explore WebGL effects inspired by SeeMusic.' },
 ]
 </script>

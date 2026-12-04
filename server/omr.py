@@ -21,7 +21,7 @@ from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field, PositiveInt, StringConstraints, ValidationError
 
 from .omr_assistant import ChatText, available
-from .omr_chat import ChatRequest, ChatStore, Context, OmrChat, ReviewDecision, domain_key
+from .omr_chat import ChatRequest, ChatStore, Context, OmrChat, ReviewDecision
 from .omr_engine import recognize_pages, stage_source
 from .omr_kern import combine_pages
 from .omr_review import ProjectReviews, ReviewPrompt
@@ -243,7 +243,7 @@ class OmrJobs:
             return {**self.summary(job, pages), 'assistant_available': available(),
                     'score_title': header.get('OTL'), 'score_composer': header.get('COM'),
                     'project_review': self.reviews.summary(db, key),
-                    'chatkit_domain_key': domain_key(), 'pages': [
+                    'pages': [
                 {**dict(page), 'reviewed': bool(page['reviewed']), 'has_text': bool(page['has_text'])}
                 for page in pages
             ]}

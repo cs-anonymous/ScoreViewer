@@ -5,7 +5,7 @@ import {
   FileMusic, Image, Music2, RotateCcw, UploadCloud, ZoomIn,
 } from '@lucide/vue'
 import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
-import OmrProjectChat from './OmrProjectChat.vue'
+import AssistantChat from './AssistantChat.vue'
 import { kernChanges } from './kernReview.js'
 
 const props = defineProps({ taskId: String, settings: Object })
@@ -778,7 +778,7 @@ onBeforeUnmount(() => {
             </footer>
           </section>
         </div>
-        <OmrProjectChat ref="assistant" :key="taskId" :endpoint="pageUrl + '/chat'" :page-number="selectedPage" :total-pages="task.total_pages"
+        <AssistantChat ref="assistant" :key="taskId" label="OMR assistant" :endpoint="pageUrl + '/chat'" :page-number="selectedPage" :total-pages="task.total_pages"
           :text="text" :ready="Boolean(page && previewReady && text.trim())" :busy="Boolean(pendingAction)"
           :prompt="defaultReviewPrompt" :dirty="projectDirty" :review="projectReview"
           :preview="agentPreview?.project ? null : agentPreview" @preview="previewAgentDraft" @decide="decideAgentDraft"

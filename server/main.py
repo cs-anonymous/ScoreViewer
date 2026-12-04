@@ -21,9 +21,10 @@ from pydantic import BaseModel, StringConstraints, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from .accounts import Accounts
+from .inspire import InspireJobs, configuration as inspire_configuration, saved_alignment, saved_performances
 from .omr import OmrJobs
 from .omr_assistant import available as assistant_available
-from .omr_chat import ChatRequest, Context, ReviewDecision, domain_key
+from .omr_chat import ChatRequest, Context, ReviewDecision
 from .recordings import catalog_sources, recordings_for
 
 
@@ -203,6 +204,7 @@ def export_omr_score(key: str, labels: dict, text: str, owner: str):
 
 accounts = Accounts(DATA / 'accounts')
 omr = OmrJobs(DATA / 'omr', lambda text: ScoreContent(text=text).text, export_omr_score, accounts.owner)
+inspire = InspireJobs()
 
 
 @asynccontextmanager
@@ -268,8 +270,11 @@ def health():
 
 @app.get('/api/scores')
 def list_scores(request: Request):
+    return library_metadata(accounts.owner(request))
+
+
+def library_metadata(owner):
     scores = list(read_only_scores())
-    owner = accounts.owner(request)
     if MANAGED.is_dir():
         for path in MANAGED.iterdir():
             if path.is_dir() and re.fullmatch(r'[0-9a-f]{32}', path.name):
@@ -301,15 +306,51 @@ def get_score(key: str, request: Request):
 def reader_chat_context(key, request, kern=None):
     owner = accounts.owner(request)
     if not re.fullmatch(r'local-(?:[0-9a-f]{64}|[0-9a-f-]{36})', key):
-        find_score(key, owner)
-    return Context(owner, 'reader:' + key, 0, kern)
+        score = find_score(key, owner)
+        if kern is None and request.method == 'POST':
+            kern = score.detail()['text']
+    workspace = 'melody' if request.query_params.get('view') == 'melody' else 'reader'
+    return Context(owner, workspace + ':' + key, 0, kern, workspace=workspace,
+                   inspire_available=bool(inspire_configuration()))
+
+
+def assistant_state(context, **settings):
+    if not assistant_available():
+        return {'available': False, **settings}
+    state = omr.chat.state(context)
+    return {'available': True, **settings, **state,
+            'messages': omr.chat.store.transcript(state['thread'], context)}
 
 
 @app.get('/api/scores/{key}/chat')
 def reader_chat_state(key: str, request: Request):
     context = reader_chat_context(key, request)
-    settings = {'available': assistant_available(), 'domain_key': domain_key()}
-    return {**settings, **(omr.chat.state(context) if settings['available'] else {})}
+    return assistant_state(context, inspire_available=context.inspire_available)
+
+
+def workspace_chat_context(workspace, request):
+    owner = accounts.owner(request)
+    if workspace == 'library':
+        return Context(owner, 'workspace:library', 0, None, workspace='library',
+                       catalog=lambda: library_metadata(owner))
+    if workspace not in {'home', 'account', 'omr', 'reader', 'melody'}:
+        raise HTTPException(404, 'Workspace not found.')
+    return Context(owner, 'workspace:' + workspace, 0, None, workspace='general')
+
+
+@app.get('/api/assistant/{workspace}')
+def workspace_chat_state(workspace: str, request: Request):
+    return assistant_state(workspace_chat_context(workspace, request))
+
+
+@app.post('/api/assistant/{workspace}')
+async def workspace_chat(workspace: str, conversation: ChatRequest, request: Request):
+    context = await run_in_threadpool(workspace_chat_context, workspace, request)
+    if conversation.automatic or conversation.kern is not None or conversation.project_review:
+        raise HTTPException(422, 'This workspace accepts questions only.')
+    if not assistant_available():
+        raise HTTPException(503, 'The assistant has no model configured.')
+    return await omr.chat.handle(conversation, context)
 
 
 @app.post('/api/scores/{key}/chat')
@@ -317,7 +358,7 @@ async def reader_chat(key: str, conversation: ChatRequest, request: Request):
     context = await run_in_threadpool(reader_chat_context, key, request, conversation.kern)
     if not assistant_available():
         raise HTTPException(503, 'The score assistant has no model configured.')
-    if conversation.automatic:
+    if conversation.automatic or conversation.project_review:
         raise HTTPException(422, 'Enter a question about this score.')
     return await omr.chat.handle(conversation, context)
 
@@ -344,27 +385,36 @@ def declared_sources(text: str) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(set(candidates) & verified))
 
 
-def score_recordings(key: str, owner: str):
-    score = find_score(key, owner)
+def score_recordings(score):
     sources = score.sources or declared_sources(score.detail()['text'])
-    return recordings_for(sources)
+    return [*saved_performances(score), *recordings_for(sources)]
 
 
 def find_recording(key: str, recording_id: str, owner: str):
-    for recording in score_recordings(key, owner):
+    score = find_score(key, owner)
+    for recording in score_recordings(score):
         if recording.id == recording_id:
-            return recording
+            return score, recording
     raise HTTPException(404, 'Recording not found for this score.')
 
 
 @app.get('/api/scores/{key}/recordings')
 def list_recordings(key: str, request: Request):
-    return [recording.summary() for recording in score_recordings(key, accounts.owner(request))]
+    owner = accounts.owner(request)
+    score = find_score(key, owner)
+    revision = score.detail()['revision'] if score.writable else None
+    summaries = []
+    for recording in score_recordings(score):
+        summary = recording.summary()
+        if recording.dataset == 'INSPIRE' and saved_alignment(recording, revision, read=False):
+            summary.update(aligned=True, alignmentKind='note')
+        summaries.append(summary)
+    return summaries
 
 
 @app.get('/api/scores/{key}/recordings/{recording_id}/midi')
 def performance_midi(key: str, recording_id: str, request: Request):
-    recording = find_recording(key, recording_id, accounts.owner(request))
+    _, recording = find_recording(key, recording_id, accounts.owner(request))
     return FileResponse(recording.midi, media_type='audio/midi')
 
 
@@ -372,7 +422,12 @@ def performance_midi(key: str, recording_id: str, request: Request):
 def performance_alignment(key: str, recording_id: str, request: Request):
     from .recording_alignment import build_alignment
 
-    recording = find_recording(key, recording_id, accounts.owner(request))
+    owner = accounts.owner(request)
+    score, recording = find_recording(key, recording_id, owner)
+    if recording.dataset == 'INSPIRE':
+        alignment = saved_alignment(recording, score.detail()['revision'])
+        if alignment is not None:
+            return alignment
     if not recording.aligned:
         raise HTTPException(404, 'Synchronized score playback is unavailable for this recording.')
     try:
@@ -387,7 +442,7 @@ def create_score(score: NewScore, request: Request):
     return write_managed_score(uuid4().hex, score, accounts.owner(request))
 
 
-def write_managed_score(key: str, score: NewScore, owner: str):
+def write_managed_score(key: str, score: NewScore, owner: str, performance=None):
     source = find_score(score.source_id, owner) if score.source_id else None
     MANAGED.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=MANAGED, prefix='.new-'))
@@ -397,11 +452,59 @@ def write_managed_score(key: str, score: NewScore, owner: str):
         labels['sources'] = source.sources if source and source.sources else declared_sources(score.text)
         (directory / 'metadata.json').write_text(json.dumps(labels, ensure_ascii=False), encoding='utf-8')
         (directory / 'score.krn').write_bytes(score.text.encode('utf-8'))
+        if performance:
+            attach_performance(directory, *performance)
         directory.rename(MANAGED / key)
     finally:
         if directory.exists():
             shutil.rmtree(directory)
     return managed_score(key, owner).detail()
+
+
+def attach_performance(score_directory, key, source):
+    performances = score_directory / 'performances'
+    performances.mkdir(exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix='.new-', dir=performances))
+    try:
+        for file in source.iterdir():
+            shutil.copyfile(file, temporary / file.name)
+        temporary.rename(performances / key)
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary)
+
+
+class InspireRequest(NewScore):
+    revision: Revision | None = None
+
+
+@app.post('/api/scores/{key}/inspire', status_code=202)
+def start_inspire(key: str, request: Request, snapshot: InspireRequest):
+    owner = accounts.owner(request)
+    is_local = re.fullmatch(r'local-(?:[0-9a-f]{64}|[0-9a-f-]{36})', key)
+    source = None if is_local else find_score(key, owner)
+    if source:
+        current = source.detail()
+        if snapshot.revision != current['revision']:
+            raise HTTPException(409, 'The score changed after it was opened. Reload it before synthesizing.')
+    copy = NewScore(title=source.title if source else snapshot.title, composer=source.composer if source else snapshot.composer,
+                    style=source.style if source else snapshot.style, text=snapshot.text, source_id=source.id if source else None)
+    revision = hashlib.sha256(snapshot.text.encode()).hexdigest()
+
+    def save(render_id, directory):
+        if source and source.writable:
+            with FileLock(str(source.path.with_suffix('.lock'))):
+                if source.detail()['revision'] == revision:
+                    attach_performance(source.path.parent, render_id, directory)
+                    return source.id
+        return write_managed_score(uuid4().hex, copy, owner, (render_id, directory))['id']
+
+    return inspire.start(owner, snapshot.text, save)
+
+
+@app.get('/api/inspire/{key}')
+def inspire_status(key: str, request: Request):
+    return inspire.status(key, accounts.owner(request))
 
 
 @app.put('/api/scores/{key}')

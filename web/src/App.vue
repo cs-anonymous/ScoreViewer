@@ -8,7 +8,7 @@ import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
 import PlaybackControls from './PlaybackControls.vue'
 import AccountPage from './AccountPage.vue'
-import OmrAgent from './OmrAgent.vue'
+import AssistantChat from './AssistantChat.vue'
 import { kernChanges, sourceHash } from './kernReview.js'
 import BrandLink from './BrandLink.vue'
 import HomePage from './HomePage.vue'
@@ -62,6 +62,7 @@ const recordingsError = ref('')
 const recordingQuery = ref('')
 const performance = ref(null)
 const performanceLoading = ref(false)
+const synthesis = ref(null)
 const matchingRecordings = computed(() => {
   const query = recordingQuery.value.trim().toLocaleLowerCase()
   return recordings.value.filter(item => `${item.label} ${item.performer || ''} ${item.dataset || ''}`.toLocaleLowerCase().includes(query))
@@ -78,6 +79,14 @@ const omrTask = computed(() => route.value.split('/')[2] || null)
 const melodyRoute = computed(() => route.value === '/melody' || route.value.startsWith('/melody/'))
 const accountRoute = computed(() => route.value === '/account')
 const reader = computed(() => route.value === '/reader' || melodyRoute.value)
+const scoreAssistantMode = computed(() => melodyRoute.value ? 'melody' : 'reader')
+const generalAssistantMode = computed(() => reader.value ? scoreAssistantMode.value :
+  route.value === '/library' ? 'library' : accountRoute.value ? 'account' : omrRoute.value ? 'omr' : 'home')
+const scoreAssistantEndpoint = computed(() => {
+  if (!current.value) return null
+  return '/api/scores/' + encodeURIComponent(current.value.id || 'local-' + (current.value.fingerprint || current.value.key)) +
+    '/chat' + (melodyRoute.value ? '?view=melody' : '')
+})
 const melodyPage = ref({ page: 0, pages: 0 })
 const settingsSection = computed(() => melodyRoute.value ? 'melody' : omrRoute.value ? 'omr' : route.value === '/library' ? 'library' : 'reader')
 const settingsTitle = computed(() => ({ melody: 'Melody', omr: 'OMR', library: 'Library', reader: 'Reader' })[settingsSection.value] + ' settings')
@@ -385,6 +394,49 @@ async function api(endpoint, options) {
   if (response.ok) return payload
   if (response.status === 409) throw new Error('This score changed in another session. Save a copy to keep your edits.')
   throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'Score library request failed.')
+}
+
+async function generatePerformance(signature) {
+  syncText()
+  const tab = current.value
+  if (!tab || tab.agentPreview || synthesis.value || busy.value) return
+  const snapshot = tab.text
+  const owner = account.value?.id
+  const source = tab.id || 'local-' + (tab.fingerprint || tab.key)
+  if (signature && await sourceHash(snapshot) !== signature) {
+    throw new Error('This synthesis request refers to an earlier version of the score.')
+  }
+  if (current.value !== tab || tab.text !== snapshot || account.value?.id !== owner) return
+  const message = tab.writable && !tab.dirty
+    ? 'Synthesize this score with INSPIRE and save the recording in My Library?'
+    : 'Synthesize this score with INSPIRE and save the recording with a private copy in My Library?'
+  if (!window.confirm(message)) return
+  synthesis.value = { key: tab.key, status: 'Queuing INSPIRE performance…' }
+  try {
+    const job = await api('/scores/' + encodeURIComponent(source) + '/inspire', request('POST', {
+      title: tab.title, composer: tab.composer || '', style: tab.style || '', text: snapshot, revision: tab.revision,
+    }))
+    let result
+    do {
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      if (account.value?.id !== owner) return
+      result = await api('/inspire/' + job.id)
+      synthesis.value.status = result.status === 'running' ? 'INSPIRE is rendering this score…' : 'INSPIRE request queued…'
+    } while (result.status === 'queued' || result.status === 'running')
+    if (result.status !== 'ready') throw new Error(result.error || 'INSPIRE could not render this score.')
+    await loadLibrary()
+    if (account.value?.id !== owner) return
+    if (current.value === tab && reader.value && tab.text === snapshot && !tab.agentPreview && !busy.value) {
+      if (tab.id !== result.score_id) await openScore(result.score_id, melodyRoute.value)
+      else await loadRecordings()
+    }
+    feedback.value = 'INSPIRE performance saved in My Library. Open Recordings to play it.'
+  } catch (error) {
+    if (account.value?.id === owner) problem.value = error.message
+    throw error
+  } finally {
+    synthesis.value = null
+  }
 }
 
 async function loadLibrary() {
@@ -840,6 +892,8 @@ onBeforeUnmount(() => {
 <template>
   <HomePage v-if="!account || route === '/'" :user="account" :change-session="homeSession" :checking="sessionLoading"
     :session-problem="homeSessionProblem" @enter="navigate('/reader')" @home="goHome" />
+  <AssistantChat v-if="!account || route === '/'" key="home" mode="general"
+    :endpoint="account ? '/api/assistant/home' : undefined" :guidance="account ? undefined : 'Sign in to use MuseAgent.'" />
 
   <div v-if="account" v-show="route !== '/'" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader }">
     <header class="site-header app-header">
@@ -892,6 +946,12 @@ onBeforeUnmount(() => {
     <OmrPage v-if="omrRoute" ref="omr" :task-id="omrTask"
       :settings="pageSettings.omr" @navigate="navigate" @open-score="openOmrScore" />
 
+    <AssistantChat v-if="route !== '/' && !(omrRoute && omrTask) && !(reader && current)"
+      :key="generalAssistantMode" :mode="generalAssistantMode === 'library' ? 'library' : 'general'"
+      :endpoint="'/api/assistant/' + generalAssistantMode"
+      :guidance="generalAssistantMode === 'library' ? 'Search the scores and metadata in your library.' : undefined"
+      @open-score="openScore" />
+
     <main v-show="reader" class="reader">
       <div v-if="current && ((!melodyRoute && renderProblem) || audio.state.error)" class="notice warning" role="alert">
         <span>{{ audio.state.error || renderProblem }}</span>
@@ -930,9 +990,11 @@ onBeforeUnmount(() => {
           @toggle="togglePlayback" @recordings="openRecordings" @rate="rate = $event" @seek="movePosition($event, true)">
           <button v-if="focus" class="icon-button" type="button" title="Exit fullscreen" aria-label="Exit fullscreen" @click="toggleFullscreen"><Minimize :size="18" /></button>
         </PlaybackControls>
-        <OmrAgent v-if="route === '/reader' && current && !focus" :key="current.key"
-          :endpoint="'/api/scores/' + encodeURIComponent(current.id || 'local-' + (current.fingerprint || current.key)) + '/chat'"
-          :text="current.text" :ready="ready" :busy="busy" :preview="current.agentPreview"
+        <AssistantChat v-if="reader && current" :key="scoreAssistantEndpoint"
+          :mode="scoreAssistantMode" :endpoint="scoreAssistantEndpoint" :guidance="current.title"
+          :text="current.text" :ready="ready" :busy="busy || Boolean(synthesis)"
+          :preview="melodyRoute ? null : current.agentPreview" :render-performance="generatePerformance"
+          :synthesis-status="synthesis?.key === current.key ? synthesis.status : undefined"
           @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" />
       </div>
     </main>
@@ -962,9 +1024,9 @@ onBeforeUnmount(() => {
       </ul>
     </dialog>
 
-    <dialog ref="dialog">
+    <dialog ref="dialog" aria-labelledby="save-score-heading">
       <form @submit.prevent="save(true)">
-        <h2>Save to library</h2>
+        <h2 id="save-score-heading">Save to My Library</h2>
         <label>Title<input v-model.trim="metadata.title" required maxlength="250" /></label>
         <label>Composer<input v-model.trim="metadata.composer" maxlength="250" /></label>
         <label>Style<input v-model.trim="metadata.style" maxlength="250" /></label>
