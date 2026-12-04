@@ -62,11 +62,12 @@ class Recording:
     transcription: bool = False
     duplicate: bool = False
     low_quality: bool = False
+    created_at: str | None = None
 
     def summary(self) -> dict:
         return {'id': self.id, 'label': self.label, 'performer': self.performer, 'dataset': self.dataset,
                 'source': self.source, 'duration': self.duration, 'aligned': self.aligned,
-                'transcription': self.transcription,
+                'transcription': self.transcription, 'createdAt': self.created_at,
                 'alignmentKind': ('beat' if self.dataset == 'ASAP' else 'note') if self.aligned else None}
 
     @property

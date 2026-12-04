@@ -521,6 +521,7 @@ def attach_performance(score_directory, key, source):
 
 class InspireRequest(NewScore):
     revision: Revision | None = None
+    model: Literal['published', 'v1'] = 'published'
 
 
 @app.post('/api/scores/{key}/inspire', status_code=202)
@@ -544,7 +545,8 @@ def start_inspire(key: str, request: Request, snapshot: InspireRequest):
                     return source.id
         return write_managed_score(uuid4().hex, copy, owner, (render_id, directory))['id']
 
-    return inspire.start(owner, snapshot.text, save)
+    return inspire.start(owner, snapshot.text, save, model=snapshot.model,
+                         labels=copy.model_dump(include={'title', 'composer', 'style'}))
 
 
 @app.get('/api/inspire/{key}')

@@ -79,7 +79,11 @@ Set `SCOREVIEWER_OMR_AI_MODEL` to a vision model that supports JSON mode over Ch
 
 Reader conversations use the open score. The Kern preview marks removed lines in red and additions in green. **Apply to editor** saves the accepted proposal. **Save to library** creates a private copy of a shared score. Library conversations query score metadata available to the signed-in account. OMR conversations use the current project.
 
-**Synthesize with INSPIRE** renders the current Kern as expressive piano MIDI. Confirm the request to save the recording with the score in **My Library**. A shared score or an unsaved revision is saved as a private copy. Play the result under **Recordings**. Set `SCOREVIEWER_INSPIRE_DIR` to the INSPIRE checkout, `SCOREVIEWER_INSPIRE_PYTHON` to its Python interpreter, and `SCOREVIEWER_INSPIRE_CHECKPOINT` to the published Pianist Transformer rendering checkpoint directory. Set `SCOREVIEWER_INSPIRE_DEVICE` to override the CPU default.
+In Reader, open **Recordings** and choose **Synthesize with INSPIRE V1**. The server renders the current Kern using the original E + DLM checkpoint from INSPIRE2’s `docs/exp1202.md` at step 15,284. The result appears as **INSPIRE V1 performance**. Select it and press **Play**. The recording is saved in **My Library**. A shared score or an unsaved revision is saved as a private copy.
+
+Set `SCOREVIEWER_INSPIRE_DIR` to the INSPIRE2 checkout and `SCOREVIEWER_INSPIRE_PYTHON` to its Python interpreter. V1 reads `training/t5/checkpoint_15284.pt` and `metadata.json` from `results/exp1202_e_test_valid`. Use `SCOREVIEWER_INSPIRE_V1_DIR` to point to a relocated experiment directory and `SCOREVIEWER_INSPIRE_V1_DEVICE` to select a device. The default uses the first CUDA GPU when available, with a CPU fallback.
+
+**Synthesize with INSPIRE** in MuseAgent uses the published Pianist Transformer rendering checkpoint from `SCOREVIEWER_INSPIRE_CHECKPOINT`. Set `SCOREVIEWER_INSPIRE_DEVICE` to override its CPU default.
 
 ### Version history
 

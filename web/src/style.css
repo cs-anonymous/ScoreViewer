@@ -203,6 +203,7 @@ dialog p[role=alert] { color: #853b20; }
 .recordings-dialog { width: min(34rem, calc(100% - 1.6rem)); max-height: min(72dvh, 42rem); overflow: auto; }
 .recordings-dialog[open] { display: grid; gap: .7rem; }
 .recordings-heading { display: flex; justify-content: space-between; align-items: center; }
+.recording-synthesis { display: grid; justify-items: start; gap: .4rem; }
 .recording-list { display: grid; gap: .35rem; list-style: none; padding: 0; margin: 0; }
 .recording-choice { width: 100%; border: 1px solid var(--line); border-radius: 9px; background: white; padding: .55rem .65rem; display: grid; gap: .2rem; text-align: left; font-size: .86rem; }
 .recording-choice[aria-pressed=true] { border-color: #b6ccf6; background: var(--pale); color: var(--brand); }

@@ -62,9 +62,11 @@ const recordings = ref([])
 const recordingsLoading = ref(false)
 const recordingsError = ref('')
 const recordingQuery = ref('')
+const recordingNotice = ref('')
 const performance = ref(null)
 const performanceLoading = ref(false)
 const synthesis = ref(null)
+const recordingDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 const matchingRecordings = computed(() => {
   const query = recordingQuery.value.trim().toLocaleLowerCase()
   return recordings.value.filter(item => `${item.label} ${item.performer || ''} ${item.dataset || ''}`.toLocaleLowerCase().includes(query))
@@ -249,6 +251,7 @@ function clearRecordings() {
   recordings.value = []
   recordingsLoading.value = false
   recordingsError.value = ''
+  recordingNotice.value = ''
   performance.value = null
   performanceLoading.value = false
   recordingQuery.value = ''
@@ -257,6 +260,7 @@ function clearRecordings() {
 
 async function loadRecordings() {
   if (!current.value?.id) return
+  recordingsRequest?.abort()
   const request = new AbortController()
   recordingsRequest = request
   recordingsLoading.value = true
@@ -392,15 +396,15 @@ async function openOmrScore(id) {
   await openScore(id)
 }
 
-async function api(endpoint, options) {
+async function api(endpoint, options, useConflictDetail = false) {
   const response = await fetch('/api' + endpoint, options)
   const payload = await response.json().catch(() => null)
   if (response.ok) return payload
-  if (response.status === 409) throw new Error('This score changed in another session. Save a copy to keep your edits.')
+  if (response.status === 409 && !useConflictDetail) throw new Error('This score changed in another session. Save a copy to keep your edits.')
   throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'Score library request failed.')
 }
 
-async function generatePerformance(signature) {
+async function generatePerformance(signature, model = 'published') {
   syncText()
   const tab = current.value
   if (!tab || tab.agentPreview || synthesis.value || busy.value) return
@@ -411,33 +415,55 @@ async function generatePerformance(signature) {
     throw new Error('This synthesis request refers to an earlier version of the score.')
   }
   if (current.value !== tab || tab.text !== snapshot || account.value?.id !== owner) return
-  const message = tab.writable && !tab.dirty
-    ? 'Synthesize this score with INSPIRE and save the recording in My Library?'
-    : 'Synthesize this score with INSPIRE and save the recording with a private copy in My Library?'
-  if (!window.confirm(message)) return
-  synthesis.value = { key: tab.key, status: 'Queuing INSPIRE performance…' }
+  const fromRecordings = model === 'v1'
+  const label = fromRecordings ? 'INSPIRE V1' : 'INSPIRE'
+  if (!fromRecordings) {
+    const message = tab.writable && !tab.dirty
+      ? 'Synthesize this score with INSPIRE and save the recording in My Library?'
+      : 'Synthesize this score with INSPIRE and save the recording with a private copy in My Library?'
+    if (!window.confirm(message)) return
+  }
+  recordingsError.value = ''
+  recordingNotice.value = ''
+  synthesis.value = { key: tab.key, status: `Queuing ${label} performance…` }
   try {
     const job = await api('/scores/' + encodeURIComponent(source) + '/inspire', request('POST', {
-      title: tab.title, composer: tab.composer || '', style: tab.style || '', text: snapshot, revision: tab.revision,
-    }))
+      title: tab.title, composer: tab.composer || '', style: tab.style || '', text: snapshot, revision: tab.revision, model,
+    }), true)
     let result
     do {
       await new Promise(resolve => setTimeout(resolve, 1500))
       if (account.value?.id !== owner) return
       result = await api('/inspire/' + job.id)
-      synthesis.value.status = result.status === 'running' ? 'INSPIRE is rendering this score…' : 'INSPIRE request queued…'
+      synthesis.value.status = result.status === 'running' ? `${label} is rendering this score…` : `${label} request queued…`
     } while (result.status === 'queued' || result.status === 'running')
     if (result.status !== 'ready') throw new Error(result.error || 'INSPIRE could not render this score.')
     await loadLibrary()
     if (account.value?.id !== owner) return
+    syncText()
     if (current.value === tab && reader.value && tab.text === snapshot && !tab.agentPreview && !busy.value) {
+      const showResult = fromRecordings && recordingsDialog.value?.open
       if (tab.id !== result.score_id) await openScore(result.score_id, melodyRoute.value)
-      else await loadRecordings()
+      if (current.value?.id === result.score_id && reader.value) {
+        recordingQuery.value = ''
+        if (showResult) openRecordings()
+        await loadRecordings()
+        if (current.value?.id === result.score_id && recordings.value.some(item => item.id === result.recording_id)) {
+          recordingNotice.value = 'Recording saved. Select it below, then press Play in Reader.'
+        }
+      }
     }
-    feedback.value = 'INSPIRE performance saved in My Library. Open Recordings to play it.'
+    if (account.value?.id === owner) feedback.value = `${label} performance saved in My Library. Open Recordings to play it.`
   } catch (error) {
-    if (account.value?.id === owner) problem.value = error.message
-    throw error
+    if (fromRecordings) {
+      if (account.value?.id === owner) {
+        if (current.value === tab && recordingsDialog.value?.open) recordingsError.value = error.message
+        else problem.value = error.message
+      }
+    } else {
+      if (account.value?.id === owner) problem.value = error.message
+      throw error
+    }
   } finally {
     synthesis.value = null
   }
@@ -1065,6 +1091,13 @@ onBeforeUnmount(() => {
         <h2>Recordings</h2>
         <button class="icon-button" type="button" aria-label="Close recordings" @click="recordingsDialog.close()"><X :size="18" /></button>
       </div>
+      <div v-if="route === '/reader' && current" class="recording-synthesis">
+        <button type="button" class="secondary" :disabled="!rendered || busy || Boolean(synthesis) || Boolean(current.agentPreview)"
+          @click="generatePerformance(undefined, 'v1')"><AudioLines :size="17" /> Synthesize with INSPIRE V1</button>
+        <p v-if="synthesis" role="status">{{ synthesis.status }}</p>
+        <p v-else-if="recordingNotice" role="status">{{ recordingNotice }}</p>
+        <p v-else>{{ current.writable && !current.dirty ? 'Saves a new recording with this score in My Library.' : 'Saves the recording with a private copy of the current score in My Library.' }}</p>
+      </div>
       <button class="recording-choice" type="button" :aria-pressed="!performance" :disabled="performanceLoading" @click="chooseRecording(null)">
         <span>Score MIDI</span><small>Generated from the current score</small>
       </button>
@@ -1079,7 +1112,7 @@ onBeforeUnmount(() => {
       <ul v-if="matchingRecordings.length" class="recording-list">
         <li v-for="recording in matchingRecordings" :key="recording.id">
           <button class="recording-choice" type="button" :aria-pressed="performance?.recording.id === recording.id" :disabled="performanceLoading" @click="chooseRecording(recording)">
-            <span>{{ recording.label }}</span><small>{{ recording.source || recording.dataset }}<template v-if="recording.transcription"> · Transcribed MIDI</template> · {{ recording.alignmentKind === 'note' ? 'Note alignment' : recording.aligned ? 'Beat alignment available' : 'MIDI only' }}</small>
+            <span>{{ recording.label }}</span><small>{{ recording.createdAt ? recordingDate.format(new Date(recording.createdAt)) : recording.source || recording.dataset }}<template v-if="recording.transcription"> · Transcribed MIDI</template> · {{ recording.alignmentKind === 'note' ? 'Note alignment' : recording.aligned ? 'Beat alignment available' : 'MIDI only' }}</small>
           </button>
         </li>
       </ul>
