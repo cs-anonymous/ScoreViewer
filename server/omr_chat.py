@@ -20,7 +20,7 @@ from chatkit.types import (
 from fastapi import HTTPException
 from fastapi.responses import Response, StreamingResponse
 from filelock import FileLock, Timeout
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, PositiveInt, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .omr_assistant import AssistantMessage, AssistantRequest, ChatText, KernText, proofread
@@ -34,11 +34,17 @@ def domain_key() -> str:
     return os.environ.get('SCOREVIEWER_CHATKIT_DOMAIN_KEY', 'local-dev')
 
 
+class ReviewRange(BaseModel):
+    start_page: PositiveInt
+    end_page: PositiveInt
+
+
 class ChatRequest(BaseModel):
     kern: KernText | None = None
     event: dict | None = None
     automatic: bool = False
     project_review: bool = False
+    page_range: ReviewRange | None = None
 
 
 class ChatPrompt(BaseModel):

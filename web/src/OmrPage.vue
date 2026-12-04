@@ -75,6 +75,8 @@ const projectActive = computed(() => ['queued', 'running'].includes(projectRevie
 const projectPages = computed(() => new Map(projectReview.value?.pages.map(item => [item.number, item])))
 const projectPage = computed(() => projectPages.value.get(selectedPage.value))
 const projectDone = computed(() => projectReview.value?.pages.filter(item => ['changed', 'unchanged'].includes(item.status)).length ?? 0)
+const projectPaused = computed(() => projectReview.value?.status === 'failed')
+const canApplyReview = computed(() => projectDone.value > 0 && !projectActive.value && !projectDirty.value && !pendingAction.value)
 const projectChanges = computed(() => projectReview.value?.pages.filter(item => item.status === 'changed').length ?? 0)
 const projectFailure = computed(() => projectPage.value?.status === 'failed' ? projectPage.value :
   projectReview.value?.pages.find(item => item.status === 'failed'))
@@ -659,7 +661,7 @@ onBeforeUnmount(() => {
         <div class="omr-tools">
           <a class="secondary omr-download" :href="taskUrl + '/source'" download><Download :size="16" /> Original file</a>
           <button v-if="task.assistant_available && !projectReview" type="button" class="secondary"
-            :disabled="Boolean(pendingAction) || task.status !== 'ready'" @click="assistant?.open()">Review all pages</button>
+            :disabled="Boolean(pendingAction) || !task.ready_pages" @click="assistant?.open()">Review pages</button>
           <button v-if="projectDirty" type="button" class="primary" :disabled="Boolean(pendingAction)"
             @click="saveAllDrafts">Save all drafts</button>
           <button v-if="task.status === 'failed'" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="retry">
@@ -681,19 +683,24 @@ onBeforeUnmount(() => {
       <section v-if="projectReview" class="omr-project-review" aria-label="Project review">
         <div>
           <strong>Project review</strong>
+          <span v-if="projectReview.pages.length < task.total_pages">
+            · Pages {{ projectReview.pages[0].number }}–{{ projectReview.pages.at(-1).number }}
+          </span>
           <p role="status">
-            {{ projectDone }} / {{ task.total_pages }} pages reviewed · {{ projectChanges }} with changes
+            {{ projectDone }} / {{ projectReview.pages.length }} pages reviewed · {{ projectChanges }} with changes
             <span v-if="reviewingPage"> · Comparing page {{ reviewingPage.number }} with the original</span>
             <span v-else-if="projectActive"> · Waiting for the next page</span>
-            <span v-else-if="projectReview.status === 'failed'"> · Paused</span>
+            <span v-else-if="projectPaused"> · Paused</span>
             <span v-else> · Ready to apply</span>
           </p>
           <p v-if="projectFailure" class="omr-problem" role="alert">Page {{ projectFailure.number }} · {{ projectFailure.message }}</p>
         </div>
         <div class="omr-tools">
-          <button v-if="projectReview.status === 'failed'" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('retry')">Resume review</button>
+          <button v-if="projectPaused" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('retry')">Resume review</button>
           <button type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('discard')">Discard review</button>
-          <button type="button" class="primary" :disabled="projectReview.status !== 'ready' || Boolean(pendingAction) || projectDirty" @click="updateProject('apply')">Apply to project</button>
+          <button type="button" class="primary" :disabled="!canApplyReview" @click="updateProject('apply')">
+            {{ projectPaused ? 'Apply completed pages and end review' : 'Apply to project' }}
+          </button>
         </div>
       </section>
       <p v-if="!task.total_pages" class="omr-empty">{{ task.status === 'failed' ? 'The original pages could not be opened.' : 'Preparing the original pages…' }}</p>
@@ -771,7 +778,7 @@ onBeforeUnmount(() => {
             </footer>
           </section>
         </div>
-        <OmrProjectChat ref="assistant" :key="taskId" :endpoint="pageUrl + '/chat'" :page-number="selectedPage"
+        <OmrProjectChat ref="assistant" :key="taskId" :endpoint="pageUrl + '/chat'" :page-number="selectedPage" :total-pages="task.total_pages"
           :text="text" :ready="Boolean(page && previewReady && text.trim())" :busy="Boolean(pendingAction)"
           :prompt="defaultReviewPrompt" :dirty="projectDirty" :review="projectReview"
           :preview="agentPreview?.project ? null : agentPreview" @preview="previewAgentDraft" @decide="decideAgentDraft"

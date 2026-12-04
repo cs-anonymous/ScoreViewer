@@ -296,19 +296,24 @@ class OmrJobs:
             return {**page_details(self.find_page(db, key, number, self.owner_for(request))),
                     'project_suggestion': self.reviews.suggestion(db, key, number)}
 
-    def chat_context(self, key: str, number: int, request: Request, kern=None, automatic=False, whole_project=False):
+    def chat_context(self, key: str, number: int, request: Request, kern=None, automatic=False,
+                     project_review=False, page_range=None, *, require_recognition=False):
         owner = self.owner_for(request)
         with self.database() as db:
             page = self.find_page(db, key, number, owner)
-            if page['status'] not in ('ready', 'failed'):
+            if require_recognition and page['status'] not in ('ready', 'failed'):
                 raise HTTPException(409, 'Wait until this page finishes conversion.')
         if not available():
             raise HTTPException(503, 'The OMR assistant has no vision model configured.')
-        start = (lambda prompt: self.reviews.start(key, owner, prompt)) if whole_project else None
+        start = (lambda prompt: self.reviews.start(key, owner, prompt, page_range)) if project_review else None
         return Context(owner, key, number, kern, self.root / key / f'page-{number}.png', automatic, start)
 
     async def chat_page(self, key: str, number: int, conversation: ChatRequest, request: Request):
-        context = self.chat_context(key, number, request, conversation.kern, conversation.automatic, conversation.project_review)
+        context = self.chat_context(
+            key, number, request, conversation.kern, conversation.automatic,
+            conversation.project_review, conversation.page_range,
+            require_recognition=not conversation.project_review,
+        )
         return await self.chat.handle(conversation, context)
 
     def chat_state(self, key: str, number: int, request: Request):
@@ -346,7 +351,7 @@ class OmrJobs:
 
     def start_review(self, key: str, review: ReviewPrompt, request: Request):
         owner = self.owner_for(request)
-        self.reviews.start(key, owner, review.prompt)
+        self.reviews.start(key, owner, review.prompt, review.page_range)
         return self.job_details(key, owner)
 
     def retry_review(self, key: str, request: Request):

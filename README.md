@@ -69,7 +69,7 @@ The published Transcoda weights are licensed under [CC BY-NC 4.0](https://huggin
 
 ### OMR assistant
 
-**Review all pages** starts a project review using the default request for missing markings. In ChatKit, use **Entire project** to provide custom instructions or **Current page** for a single-page question. The server reviews saved Kern and the original image in page order, retaining completed pages if the review pauses. Resume a paused review once the provider is available.
+**Review pages** opens the assistant with editable instructions. Choose **Page range** to select the first and last pages, or specify a range such as “only review pages 1–6” in a project request. Choose the current page for a single-page question. Select **Send** to start. The server compares saved Kern and the original image for each selected page in order. If the review pauses, resume it or apply the completed pages and end the review.
 
 Proposed changes appear in the editor and rendered score as each page finishes, with green added lines and red deleted lines. **Apply to project** saves the reviewed pages in one transaction. Draft edits stay available while switching pages. **Save all drafts** saves them together. The export dialog accepts a range of recognized pages, even while recognition is still running. Reader has its own conversation for each score and supports analysis, edit suggestions, and links to Kern lines and notes.
 

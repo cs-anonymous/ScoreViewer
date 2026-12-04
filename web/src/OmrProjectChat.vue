@@ -3,22 +3,30 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { MessageCircle, Send, X } from '@lucide/vue'
 
 const props = defineProps({
-  endpoint: String, pageNumber: Number, prompt: String, text: String, ready: Boolean,
+  endpoint: String, pageNumber: Number, totalPages: Number, prompt: String, text: String, ready: Boolean,
   dirty: Boolean, busy: Boolean, preview: Object, review: Object,
 })
 const emit = defineEmits(['preview', 'decide', 'response', 'select-page'])
 const visible = ref(false)
 const input = ref(props.prompt)
 const scope = ref('project')
+const fromPage = ref(1)
+const throughPage = ref(props.totalPages)
 const state = ref(null)
 const sending = ref(false)
 const deciding = ref(false)
 const problem = ref('')
 const transcript = ref(null)
 const stale = computed(() => state.value?.suggestion && !props.preview && state.value.suggestion.base !== props.text)
+const projectScope = computed(() => scope.value !== 'page')
+const validRange = computed(() => scope.value !== 'range' || (
+  Number.isInteger(fromPage.value) && Number.isInteger(throughPage.value) &&
+  fromPage.value >= 1 && fromPage.value <= throughPage.value && throughPage.value <= props.totalPages
+))
+const canSend = computed(() => Boolean(input.value.trim() && state.value?.thread && !sending.value &&
+  validRange.value && (projectScope.value ? !props.dirty && !props.review : props.ready)))
 
 async function readState() {
-  if (!props.ready) return
   const endpoint = props.endpoint
   try {
     const response = await fetch(endpoint)
@@ -26,7 +34,7 @@ async function readState() {
     const result = await response.json()
     if (endpoint !== props.endpoint) return
     state.value = result
-    if (result.suggestion && result.suggestion.base === props.text && props.preview?.id !== result.suggestion.id) {
+    if (props.ready && result.suggestion && result.suggestion.base === props.text && props.preview?.id !== result.suggestion.id) {
       emit('preview', result.suggestion)
     }
     await nextTick()
@@ -38,9 +46,10 @@ async function readState() {
 
 async function send() {
   const question = input.value.trim()
-  if (sending.value || !question || !state.value?.thread || (scope.value === 'project' && props.dirty)) return
+  if (!canSend.value) return
   const endpoint = props.endpoint
-  const project = scope.value === 'project'
+  const project = projectScope.value
+  const pageRange = scope.value === 'range' ? { start_page: fromPage.value, end_page: throughPage.value } : undefined
   sending.value = true
   problem.value = ''
   input.value = ''
@@ -49,7 +58,7 @@ async function send() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        kern: project ? null : props.text, project_review: project,
+        kern: project ? null : props.text, project_review: project, page_range: pageRange,
         event: { type: 'threads.add_user_message', params: { thread_id: state.value.thread, input: {
           content: [{ type: 'input_text', text: question }], attachments: [], inference_options: {},
         } } },
@@ -129,12 +138,21 @@ watch(() => props.review && [props.review.status, ...props.review.pages.map(page
       </div>
       <form class="omr-chat-form" @submit.prevent="send">
         <label>Review scope
-          <select v-model="scope"><option value="project">Entire project</option><option value="page">Page {{ pageNumber }}</option></select>
+          <select v-model="scope">
+            <option value="project">Project (all pages by default)</option>
+            <option value="range">Page range</option>
+            <option value="page">Page {{ pageNumber }}</option>
+          </select>
         </label>
+        <div v-if="scope === 'range'" class="omr-chat-range">
+          <label>From page <input v-model.number="fromPage" type="number" min="1" :max="totalPages" required /></label>
+          <label>Through page <input v-model.number="throughPage" type="number" min="1" :max="totalPages" required /></label>
+        </div>
         <textarea v-model="input" rows="6" maxlength="4000" aria-label="Review instructions" />
         <p v-if="state && !state.available">Connect a vision model on the server to use the assistant.</p>
-        <p v-else-if="scope === 'project' && dirty">Save your edits before starting a project review.</p>
-        <button type="submit" class="primary" :disabled="!input.trim() || !ready || !state?.thread || sending || (scope === 'project' && (dirty || Boolean(review)))"><Send :size="16" /> Send</button>
+        <p v-else-if="!validRange">Choose a range from 1 to {{ totalPages }}.</p>
+        <p v-else-if="projectScope && dirty">Save your edits before starting a project review.</p>
+        <button type="submit" class="primary" :disabled="!canSend"><Send :size="16" /> Send</button>
       </form>
     </section>
     <p v-if="problem" role="alert" class="omr-chat-error">{{ problem }}</p>
@@ -154,6 +172,9 @@ watch(() => props.review && [props.review.status, ...props.review.pages.map(page
 .omr-chat-history [data-role="user"] { align-self: end; background: #f1eaf9; }
 .omr-chat-form { display: grid; gap: .45rem; padding: .65rem; border-top: 1px solid var(--line); font-size: .82rem; }
 .omr-chat-form label { display: flex; align-items: center; justify-content: space-between; }
+.omr-chat-range { display: flex; flex-wrap: wrap; gap: .4rem .8rem; }
+.omr-chat-range label { gap: .35rem; }
+.omr-chat-range input { width: 4rem; }
 .omr-chat-form textarea { display: block; width: 100%; max-height: 25dvh; resize: vertical; font: inherit; border: 1px solid var(--line); border-radius: 7px; padding: .45rem; }
 .omr-chat-form button { justify-self: end; }
 .omr-chat-review, .omr-chat-error { background: white; border: 1px solid var(--line); border-radius: 10px; padding: .45rem; display: flex; gap: .4rem; }

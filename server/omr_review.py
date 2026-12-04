@@ -1,21 +1,48 @@
 """Persistent, page-by-page proofreading and atomic application of a project review."""
 
 import logging
+import re
+from unicodedata import normalize
 from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
 from .omr_assistant import AssistantRequest, ChatText, available, proofread
-from .omr_chat import Context
+from .omr_chat import Context, ReviewRange
 
 
 LOG = logging.getLogger(__name__)
 ACTIVE = {'queued', 'running'}
+PAGE_RANGES = (
+    re.compile(r'(?<![\d\-–—])(\d{1,4})\s*页?\s*(?:[-–—~]|到|至)\s*第?\s*(\d{1,4})\s*页'),
+    re.compile(r'\bpages?\s+(\d{1,4})\s*(?:[-–—~]|to|through)\s*(?:page\s+)?(\d{1,4})\b', re.I),
+)
 
 
 class ReviewPrompt(BaseModel):
     prompt: ChatText
+    page_range: ReviewRange | None = None
+
+
+def requested_ranges(prompt):
+    text = normalize('NFKC', prompt)
+    return {(int(start), int(end)) for pattern in PAGE_RANGES for start, end in pattern.findall(text)}
+
+
+def page_bounds(prompt, page_range, total):
+    requested = requested_ranges(prompt)
+    if page_range:
+        bounds = (page_range.start_page, page_range.end_page)
+        if requested and requested != {bounds}:
+            raise HTTPException(422, 'The selected page range differs from the range in your instructions.')
+    elif len(requested) > 1:
+        raise HTTPException(422, 'Enter a single page range for this review.')
+    else:
+        bounds = next(iter(requested), (1, total))
+    if not 1 <= bounds[0] <= bounds[1] <= total:
+        raise HTTPException(422, f'Choose a page range from 1 to {total}.')
+    return bounds
 
 
 class ProjectReviews:
@@ -42,6 +69,33 @@ class ProjectReviews:
                 PRIMARY KEY (job, number)
             );
         """)
+        self.narrow_existing_reviews(db)
+
+    def narrow_existing_reviews(self, db):
+        """Honor existing range instructions without discarding completed proposals."""
+        db.execute('BEGIN IMMEDIATE')
+        runs = db.execute("""
+            SELECT r.job, r.prompt, j.owner FROM project_reviews r JOIN jobs j ON j.id=r.job WHERE j.owner IS NOT NULL
+        """).fetchall()
+        for run in runs:
+            ranges = requested_ranges(run['prompt'])
+            if len(ranges) != 1:
+                continue
+            start, end = ranges.pop()
+            pages = self.summary(db, run['job'])['pages']
+            selected = [page for page in pages if start <= page['number'] <= end]
+            outside = [page for page in pages if not start <= page['number'] <= end]
+            if not 1 <= start <= end or len(selected) != end - start + 1 or not outside:
+                continue
+            if any(page['status'] in {'changed', 'unchanged'} for page in outside):
+                continue
+            db.execute("""
+                DELETE FROM project_review_pages
+                WHERE job=? AND (number<? OR number>?)
+            """, (run['job'], start, end))
+            if all(page['status'] in {'changed', 'unchanged'} for page in selected):
+                db.execute("UPDATE project_reviews SET status='ready' WHERE job=?", (run['job'],))
+            self.record_activity(db, run['job'], run['owner'], f'已将待校订范围限制为第 {start}–{end} 页。')
 
     @staticmethod
     def summary(db, key):
@@ -71,25 +125,30 @@ class ProjectReviews:
         thread = store.ensure_project_thread(db, Context(owner, key, number or 1, None))
         store.record_project_activity(db, thread, message, number)
 
-    def start(self, key, owner, prompt):
+    def start(self, key, owner, prompt, page_range=None):
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
             self.jobs.find_job(db, key, owner)
-            existing = db.execute('SELECT prompt FROM project_reviews WHERE job = ?', (key,)).fetchone()
+            pages = self.score_pages(db, key)
+            if not pages:
+                raise HTTPException(409, 'Wait until the project pages are available.')
+            start, end = page_bounds(prompt, page_range, len(pages))
+            pages = [page for page in pages if start <= page['number'] <= end]
+            existing = self.summary(db, key)
             if existing:
-                if existing['prompt'] == prompt:
-                    return self.summary(db, key)
+                numbers = [page['number'] for page in existing['pages']]
+                if existing['prompt'] == prompt and numbers == list(range(start, end + 1)):
+                    return existing
                 raise HTTPException(409, 'Apply or discard the existing project review first.')
             if not available():
                 raise HTTPException(503, 'The OMR assistant has no vision model configured.')
-            pages = self.score_pages(db, key)
-            if not pages or any(page['status'] != 'ready' for page in pages):
-                raise HTTPException(409, 'Every page needs a recognition result or a saved correction first.')
+            if len(pages) != end - start + 1 or any(page['status'] != 'ready' for page in pages):
+                raise HTTPException(409, 'Each page in the selected range needs a recognition result or a saved correction.')
             db.execute("INSERT INTO project_reviews VALUES (?,?,?,'queued')", (key, uuid4().hex, prompt))
             db.executemany('INSERT INTO project_review_pages (job,number,revision) VALUES (?,?,?)', (
                 (key, page['number'], self.page_details(page)['revision']) for page in pages
             ))
-            self.record_activity(db, key, owner, f'已提交 {len(pages)} 页，等待逐页对照原谱。')
+            self.record_activity(db, key, owner, f'已提交第 {start}–{end} 页，等待逐页对照原谱。')
         self.jobs.wake.set()
         with self.jobs.database() as db:
             return self.summary(db, key)
@@ -101,6 +160,8 @@ class ProjectReviews:
             run = self.summary(db, key)
             if not run or run['status'] != 'failed':
                 raise HTTPException(409, 'There is no paused project review to resume.')
+            if not available():
+                raise HTTPException(503, 'The OMR assistant has no vision model configured.')
             db.executemany("""
                 UPDATE project_review_pages SET revision=?, status='queued', message=NULL
                 WHERE job=? AND number=? AND status='failed'
@@ -121,13 +182,15 @@ class ProjectReviews:
             db.execute('BEGIN IMMEDIATE')
             self.jobs.find_job(db, key, owner)
             run = self.summary(db, key)
-            if not run or run['status'] != 'ready':
-                raise HTTPException(409, 'Wait for the review of all pages to finish.')
+            if not run or run['status'] not in ('ready', 'failed'):
+                raise HTTPException(409, 'Wait until the current review finishes or pauses.')
             by_number = {page['number']: page for page in self.score_pages(db, key)}
             results = db.execute("""
                 SELECT number, revision, kern, message FROM project_review_pages
                 WHERE job = ? AND status IN ('changed', 'unchanged') ORDER BY number
             """, (key,)).fetchall()
+            if not results:
+                raise HTTPException(409, 'There are no completed pages to apply.')
             changed = 0
             for result in results:
                 page = by_number[result['number']]
@@ -140,7 +203,10 @@ class ProjectReviews:
                 db.execute('UPDATE pages SET proofreading_note=? WHERE job=? AND number=?',
                            (result['message'], key, result['number']))
             db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
-            self.record_activity(db, key, owner, f'已应用 {changed} 页的改动，保存了 {len(results)} 页的校订说明。')
+            outcome = f'已应用 {changed} 页的改动，保存了 {len(results)} 页的校订说明。'
+            if run['status'] == 'failed':
+                outcome += '本轮校订已结束。'
+            self.record_activity(db, key, owner, outcome)
 
     def process_next(self):
         with self.jobs.database() as db:
