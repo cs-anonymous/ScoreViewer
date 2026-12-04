@@ -191,6 +191,7 @@ class ProjectReviews:
             """, (key,)).fetchall()
             if not results:
                 raise HTTPException(409, 'There are no completed pages to apply.')
+            self.jobs.capture_history(db, key)
             changed = 0
             for result in results:
                 page = by_number[result['number']]
@@ -203,6 +204,7 @@ class ProjectReviews:
                 db.execute('UPDATE pages SET proofreading_note=? WHERE job=? AND number=?',
                            (result['message'], key, result['number']))
             db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
+            self.jobs.record_history(db, key, 'apply_project')
             outcome = f'已应用 {changed} 页的改动，保存了 {len(results)} 页的校订说明。'
             if run['status'] == 'failed':
                 outcome += '本轮校订已结束。'

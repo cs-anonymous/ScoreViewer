@@ -77,9 +77,13 @@ Set `SCOREVIEWER_OMR_AI_MODEL` to a vision model that supports JSON mode over Ch
 
 ### MuseAgent and INSPIRE
 
-Reader conversations use the open score. The Kern preview marks removed lines in red and additions in green. **Apply to editor** keeps the proposal as a draft. Save shared scores with **Save to library** to create a private copy. Library conversations query score metadata available to the signed-in account. OMR conversations use the current project.
+Reader conversations use the open score. The Kern preview marks removed lines in red and additions in green. **Apply to editor** saves the accepted proposal. **Save to library** creates a private copy of a shared score. Library conversations query score metadata available to the signed-in account. OMR conversations use the current project.
 
 **Synthesize with INSPIRE** renders the current Kern as expressive piano MIDI. Confirm the request to save the recording with the score in **My Library**. A shared score or an unsaved revision is saved as a private copy. Play the result under **Recordings**. Set `SCOREVIEWER_INSPIRE_DIR` to the INSPIRE checkout, `SCOREVIEWER_INSPIRE_PYTHON` to its Python interpreter, and `SCOREVIEWER_INSPIRE_CHECKPOINT` to the published Pianist Transformer rendering checkpoint directory. Set `SCOREVIEWER_INSPIRE_DEVICE` to override the CPU default.
+
+### Version history
+
+Use **History** in Reader or an OMR project to browse saved versions, compare any two versions, and restore an earlier one. Reader **Apply to editor** saves a version and creates a copy in **My Library** for a shared score. OMR **Apply to editor**, **Save draft**, **Save all drafts**, and **Apply to project** each create one project version. The OMR diff can be viewed by changed page. Restoring creates a new version and keeps earlier versions available. History stores compressed Kern and reuses identical page text between versions.
 
 ## Upstream Verovio Humdrum Viewer
 

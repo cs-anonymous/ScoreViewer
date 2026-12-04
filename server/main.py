@@ -21,6 +21,7 @@ from pydantic import BaseModel, StringConstraints, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from .accounts import Accounts
+from . import history
 from .inspire import InspireJobs, configuration as inspire_configuration, saved_alignment, saved_performances
 from .omr import OmrJobs
 from .omr_assistant import available as assistant_available
@@ -86,25 +87,39 @@ class ScoreContent(BaseModel):
     @field_validator('text')
     @classmethod
     def check_text(cls, value: str) -> str:
-        try:
-            data = value.encode('utf-8')
-        except UnicodeEncodeError as exc:
-            raise ValueError('Use valid UTF-8 score text.') from exc
-        if len(data) > MAX_SCORE_BYTES:
-            raise ValueError('Score text exceeds 4 MiB.')
-        if '\x00' in value or not score_header(value.splitlines())[0]:
-            raise ValueError('Expected a Humdrum **kern header or Transcoda clef row.')
-        return value
+        return validate_score_text(value)
 
 
-class NewScore(ScoreContent):
+def validate_score_text(value):
+    try:
+        data = value.encode('utf-8')
+    except UnicodeEncodeError as exc:
+        raise ValueError('Use valid UTF-8 score text.') from exc
+    if len(data) > MAX_SCORE_BYTES:
+        raise ValueError('Score text exceeds 4 MiB.')
+    if '\x00' in value or not score_header(value.splitlines())[0]:
+        raise ValueError('Expected a Humdrum **kern header or Transcoda clef row.')
+    return value
+
+
+class VersionedScore(ScoreContent):
+    base: ScoreText | None = None
+    action: Literal['save', 'apply'] = 'save'
+
+    @field_validator('base')
+    @classmethod
+    def check_base(cls, value):
+        return validate_score_text(value) if value is not None else None
+
+
+class NewScore(VersionedScore):
     title: Title
     composer: Label = ''
     style: Label = ''
     source_id: Annotated[str, StringConstraints(max_length=80)] | None = None
 
 
-class UpdatedScore(ScoreContent):
+class UpdatedScore(VersionedScore):
     revision: Revision
 
 
@@ -130,10 +145,25 @@ class Score:
 
     def detail(self) -> dict:
         try:
-            with self.path.open('rb') as score:
-                data = score.read(MAX_SCORE_BYTES + 1)
+            if self.writable and self.path.with_name('history.sqlite3').is_file():
+                with history.score_database(self.path.parent, create=False) as db:
+                    data = self.version_data(db)
+            else:
+                with self.path.open('rb') as score:
+                    data = score.read(MAX_SCORE_BYTES + 1)
         except FileNotFoundError as exc:
             raise HTTPException(404, 'Score not found.') from exc
+        return self.describe(data)
+
+    def version_data(self, db):
+        head = history.latest(db, self.id)
+        if head:
+            digest = json.loads(head['snapshot'])['0']['text']
+            return history.read_text(db, digest).encode('utf-8')
+        with self.path.open('rb') as score:
+            return score.read(MAX_SCORE_BYTES + 1)
+
+    def describe(self, data):
         if len(data) > MAX_SCORE_BYTES:
             raise HTTPException(413, 'Score text exceeds 4 MiB.')
         try:
@@ -288,10 +318,17 @@ def library_metadata(owner):
         try:
             if score.path.stat().st_size > MAX_SCORE_BYTES:
                 continue
-            with score.path.open(encoding='utf-8') as source:
-                notation, tags = score_header(source)
+            if score.writable:
+                summaries.append({key: value for key, value in score.detail().items() if key not in ('text', 'revision')})
+                continue
+            with score.path.open(encoding='utf-8') as handle:
+                notation, tags = score_header(handle)
         except (FileNotFoundError, UnicodeError):
             continue
+        except HTTPException as exc:
+            if exc.status_code in (404, 413, 422):
+                continue
+            raise
         if notation:
             summaries.append(score.summary(notation, tags))
     return sorted(summaries, key=lambda item: (item['style'].casefold(), item['composer'].casefold(),
@@ -447,11 +484,19 @@ def write_managed_score(key: str, score: NewScore, owner: str, performance=None)
     MANAGED.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=MANAGED, prefix='.new-'))
     try:
-        labels = score.model_dump(exclude={'text', 'source_id'})
+        labels = score.model_dump(exclude={'text', 'source_id', 'base', 'action'})
         labels['owner'] = owner
         labels['sources'] = source.sources if source and source.sources else declared_sources(score.text)
         (directory / 'metadata.json').write_text(json.dumps(labels, ensure_ascii=False), encoding='utf-8')
+        base = source.detail()['text'] if source else score.base
         (directory / 'score.krn').write_bytes(score.text.encode('utf-8'))
+        with history.score_database(directory) as db:
+            db.execute('BEGIN IMMEDIATE')
+            if base is not None:
+                history.append(db, key, 'initial', {0: {'text': base}})
+            if score.base is not None:
+                history.append(db, key, 'before', {0: {'text': score.base}}, only_if_changed=True)
+            history.append(db, key, score.action, {0: {'text': score.text}})
         if performance:
             attach_performance(directory, *performance)
         directory.rename(MANAGED / key)
@@ -512,16 +557,52 @@ def save_score(key: str, updated: UpdatedScore, request: Request):
     score = find_score(key, accounts.owner(request))
     if not score.writable:
         raise HTTPException(403, 'Save a copy of this score before editing its stored version.')
-    with FileLock(str(score.path.with_suffix('.lock'))):
-        if updated.revision != score.detail()['revision']:
+    with FileLock(str(score.path.with_suffix('.lock'))), history.score_database(score.path.parent) as db:
+        db.execute('BEGIN IMMEDIATE')
+        current = score.describe(score.version_data(db))
+        if updated.revision != current['revision']:
             raise HTTPException(409, 'This score changed after it was opened. Reload it before saving.')
-        temporary = score.path.with_suffix('.tmp')
-        try:
-            temporary.write_bytes(updated.text.encode('utf-8'))
-            temporary.replace(score.path)
-        finally:
-            temporary.unlink(missing_ok=True)
-        return score.detail()
+        if not history.latest(db, key):
+            history.append(db, key, 'initial', {0: {'text': current['text']}})
+        if updated.base is not None:
+            history.append(db, key, 'before', {0: {'text': updated.base}}, only_if_changed=True)
+        history.append(db, key, updated.action, {0: {'text': updated.text}})
+        return score.describe(updated.text.encode())
+
+
+@app.get('/api/scores/{key}/history')
+def score_history(key: str, request: Request):
+    score = find_score(key, accounts.owner(request))
+    if not score.writable:
+        return {'versions': []}
+    with history.score_database(score.path.parent) as db:
+        if not history.latest(db, key):
+            db.execute('BEGIN IMMEDIATE')
+            if not history.latest(db, key):
+                history.append(db, key, 'initial', {0: {'text': score.describe(score.version_data(db))['text']}})
+        return {'versions': history.timeline(db, key)}
+
+
+@app.get('/api/scores/{key}/history/compare')
+def compare_score_history(key: str, request: Request, base: int, target: int):
+    score = find_score(key, accounts.owner(request))
+    if not score.writable or not score.path.with_name('history.sqlite3').is_file():
+        raise HTTPException(404, 'Version not found.')
+    with history.score_database(score.path.parent, create=False) as db:
+        return history.compare(db, key, base, target, 0)
+
+
+@app.post('/api/scores/{key}/history/restore')
+def restore_score_history(key: str, restore: history.RestoreVersion, request: Request):
+    score = find_score(key, accounts.owner(request))
+    if not score.writable:
+        raise HTTPException(403, 'Save a private copy before restoring a version.')
+    with FileLock(str(score.path.with_suffix('.lock'))), history.score_database(score.path.parent) as db:
+        db.execute('BEGIN IMMEDIATE')
+        snapshot = history.restore_snapshot(db, key, restore)
+        parts = history.snapshot_parts(db, snapshot)
+        history.append(db, key, 'restore', parts, restored_from=restore.version)
+        return score.describe(parts['0']['text'].encode())
 
 
 @app.get('/vhv', include_in_schema=False)

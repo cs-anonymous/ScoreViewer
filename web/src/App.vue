@@ -2,13 +2,14 @@
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   BookOpen, CodeXml, FilePlus, LibraryBig,
-  AudioLines, Columns2, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, Tag, UserRound, X,
+  AudioLines, Columns2, History, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, Tag, UserRound, X,
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
 import PlaybackControls from './PlaybackControls.vue'
 import AccountPage from './AccountPage.vue'
 import AssistantChat from './AssistantChat.vue'
+import VersionHistory from './VersionHistory.vue'
 import { kernChanges, sourceHash } from './kernReview.js'
 import BrandLink from './BrandLink.vue'
 import HomePage from './HomePage.vue'
@@ -28,6 +29,7 @@ const MelodyPage = defineAsyncComponent({
 })
 
 const editor = ref(null)
+const versionHistory = ref(null)
 const workspace = ref(null)
 const omr = ref(null)
 const filePicker = ref(null)
@@ -87,6 +89,8 @@ const scoreAssistantEndpoint = computed(() => {
   return '/api/scores/' + encodeURIComponent(current.value.id || 'local-' + (current.value.fingerprint || current.value.key)) +
     '/chat' + (melodyRoute.value ? '?view=melody' : '')
 })
+const scoreHistoryEndpoint = computed(() => current.value?.writable ?
+  '/api/scores/' + encodeURIComponent(current.value.id) + '/history' : undefined)
 const melodyPage = ref({ page: 0, pages: 0 })
 const settingsSection = computed(() => melodyRoute.value ? 'melody' : omrRoute.value ? 'omr' : route.value === '/library' ? 'library' : 'reader')
 const settingsTitle = computed(() => ({ melody: 'Melody', omr: 'OMR', library: 'Library', reader: 'Reader' })[settingsSection.value] + ' settings')
@@ -537,6 +541,61 @@ function decideScoreDraft(accept) {
   renderAgentText(tab, accept ? review.kern : review.base)
 }
 
+function storedScore(tab, stored) {
+  const { text, ...summary } = stored
+  const index = scores.value.findIndex(score => score.id === summary.id)
+  if (index < 0) scores.value.push(summary)
+  else scores.value.splice(index, 1, summary)
+  Object.assign(tab, summary, { baseline: text, dirty: tab.text !== text })
+}
+
+async function commitScoreSuggestion(review) {
+  const tab = current.value
+  if (!tab || tab.agentPreview?.id !== review.id || busy.value) throw new Error('This suggestion is no longer open.')
+  busy.value = true
+  try {
+    const copy = !tab.writable
+    const change = { text: bridge().getText(), base: review.base, action: 'apply' }
+    const endpoint = copy ? '/scores' : '/scores/' + encodeURIComponent(tab.id)
+    const data = copy
+      ? { ...change, title: tab.title, composer: tab.composer || '', style: tab.style || '', source_id: tab.id }
+      : { ...change, revision: tab.revision }
+    const stored = await api(endpoint, request(copy ? 'POST' : 'PUT', data))
+    if (current.value !== tab) return
+    storedScore(tab, stored)
+    tab.agentPreview = null
+    tab.agentSource = true
+    tab.text = stored.text
+    tab.dirty = false
+    renderAgentText(tab, stored.text)
+    feedback.value = copy ? 'Suggestion saved as a private copy in My Library.' : 'Suggestion applied and saved to history.'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function restoreScoreVersion(version, head) {
+  syncText()
+  const tab = current.value
+  if (!tab?.writable || tab.dirty || tab.agentPreview || busy.value) {
+    throw new Error('Save your edits and resolve the open suggestion before restoring.')
+  }
+  busy.value = true
+  try {
+    const stored = await api('/scores/' + encodeURIComponent(tab.id) + '/history/restore',
+      request('POST', { version, head }))
+    if (current.value !== tab) return
+    tab.text = stored.text
+    storedScore(tab, stored)
+    renderAgentText(tab, stored.text)
+    tab.baseline = tab.text
+    tab.dirty = false
+    feedback.value = 'Version restored and saved to history.'
+  } finally {
+    busy.value = false
+  }
+}
+
 async function locateScoreReference({ line, field, note, signature }) {
   const tab = current.value
   if (!tab) return
@@ -692,13 +751,9 @@ async function save(copy = false) {
   dialogProblem.value = ''
   try {
     const saved = copy
-      ? await api('/scores', request('POST', { ...metadata.value, text: tab.text, source_id: tab.id }))
+      ? await api('/scores', request('POST', { ...metadata.value, text: tab.text, source_id: tab.id, base: tab.id ? undefined : tab.baseline }))
       : await api('/scores/' + encodeURIComponent(tab.id), request('PUT', { text: tab.text, revision: tab.revision }))
-    const { text, ...summary } = saved
-    const index = scores.value.findIndex(score => score.id === summary.id)
-    if (index < 0) scores.value.push(summary)
-    else scores.value.splice(index, 1, summary)
-    Object.assign(tab, summary, { baseline: text, dirty: tab.text !== text })
+    storedScore(tab, saved)
     if (copy && !recordings.value.length) void loadRecordings()
     if (copy) dialog.value.close()
     feedback.value = 'Saved to your library.'
@@ -916,7 +971,8 @@ onBeforeUnmount(() => {
             <button type="button" class="icon-button score-shortcut" :aria-label="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" :title="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" @click="setReader({ readingMode: preferences.readingMode === 'scroll' ? 'page' : 'scroll' })">
               <Columns2 v-if="preferences.readingMode === 'scroll'" :size="17" /><Rows2 v-else :size="17" />
             </button>
-            <button type="button" class="icon-button" :title="current.writable ? 'Save' : 'Save to library'" :aria-label="current.writable ? 'Save' : 'Save to library'" :disabled="Boolean(current.agentPreview) || busy || (current.writable && !current.dirty)" @click="save()"><Save :size="19" /></button>
+            <button type="button" class="icon-button" :title="current.writable ? 'Save' : 'Save to library'" :aria-label="current.writable ? 'Save' : 'Save to library'" :disabled="Boolean(current.agentPreview) || busy" @click="save()"><Save :size="19" /></button>
+            <button type="button" class="icon-button" title="Version history" aria-label="Version history" @click="versionHistory?.open()"><History :size="18" /></button>
           </template>
         </template>
         <SettingsDropdown v-if="!accountRoute" :title="settingsTitle" :route-key="route">
@@ -990,14 +1046,19 @@ onBeforeUnmount(() => {
           @toggle="togglePlayback" @recordings="openRecordings" @rate="rate = $event" @seek="movePosition($event, true)">
           <button v-if="focus" class="icon-button" type="button" title="Exit fullscreen" aria-label="Exit fullscreen" @click="toggleFullscreen"><Minimize :size="18" /></button>
         </PlaybackControls>
-        <AssistantChat v-if="reader && current" :key="scoreAssistantEndpoint"
+        <AssistantChat v-if="reader && current" :key="current.key + ':' + scoreAssistantMode"
           :mode="scoreAssistantMode" :endpoint="scoreAssistantEndpoint" :guidance="current.title"
           :text="current.text" :ready="ready" :busy="busy || Boolean(synthesis)"
-          :preview="melodyRoute ? null : current.agentPreview" :render-performance="generatePerformance"
+          :preview="melodyRoute ? null : current.agentPreview" :render-performance="generatePerformance" :commit-suggestion="commitScoreSuggestion"
           :synthesis-status="synthesis?.key === current.key ? synthesis.status : undefined"
           @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" />
       </div>
     </main>
+
+    <VersionHistory v-if="route === '/reader' && current" ref="versionHistory" :key="current.key"
+      :endpoint="scoreHistoryEndpoint" :title="current.title" :restore="restoreScoreVersion"
+      :restore-disabled="busy || current.dirty || Boolean(current.agentPreview)"
+      empty-message="Save this score to My Library to start its version history." />
 
     <dialog ref="recordingsDialog" class="recordings-dialog" aria-label="Choose recording">
       <div class="recordings-heading">

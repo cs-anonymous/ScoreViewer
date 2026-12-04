@@ -12,7 +12,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, Response
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field, PositiveInt, StringConstraints, ValidationError
 
+from . import history
 from .omr_assistant import ChatText, available
 from .omr_chat import ChatRequest, ChatStore, Context, OmrChat, ReviewDecision
 from .omr_engine import recognize_pages, stage_source
@@ -41,6 +42,8 @@ class PageCorrection(BaseModel):
     reviewed: bool = False
     revision: Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{64}$')]
     proofreading_note: ChatText | None = None
+    action: Literal['save', 'apply'] = 'save'
+    base: Annotated[str, StringConstraints(min_length=1, max_length=MAX_KERN_BYTES)] | None = None
 
 
 class ExportScore(BaseModel):
@@ -120,6 +123,9 @@ class OmrJobs:
             ('/{key}/review/discard', self.discard_review, 'POST'),
             ('/{key}/review/apply', self.apply_review, 'POST'),
             ('/{key}/drafts', self.save_drafts, 'PUT'),
+            ('/{key}/history', self.list_history, 'GET'),
+            ('/{key}/history/compare', self.compare_history, 'GET'),
+            ('/{key}/history/restore', self.restore_history, 'POST'),
             ('/{key}/retry', self.retry, 'POST'), ('/{key}/export', self.export, 'POST'),
         ]
         for path, endpoint, method in routes:
@@ -175,6 +181,8 @@ class OmrJobs:
             self.chat.store.prepare(db)
         with self.database() as db:
             self.reviews.prepare(db)
+        with self.database() as db:
+            history.prepare(db)
 
     def start(self):
         self.prepare_database()
@@ -381,9 +389,73 @@ class OmrJobs:
         except ValueError as exc:
             raise HTTPException(502, f'The model returned invalid Humdrum. {exc}') from exc
 
+    @staticmethod
+    def history_parts(db, key):
+        pages = db.execute("""
+            SELECT number, COALESCE(draft, generated) AS text, reviewed, proofreading_note
+            FROM pages WHERE job=? AND status='ready' AND COALESCE(draft, generated) IS NOT NULL
+        """, (key,))
+        return {page['number']: {name: page[name] for name in ('text', 'reviewed', 'proofreading_note')}
+                for page in pages}
+
+    def record_history(self, db, key, action, *, only_if_changed=False, restored_from=None):
+        return history.append(db, key, action, self.history_parts(db, key),
+                              restored_from=restored_from, only_if_changed=only_if_changed)
+
+    def capture_history(self, db, key):
+        if not history.latest(db, key):
+            generated = db.execute('SELECT number, generated FROM pages WHERE job=? AND generated IS NOT NULL', (key,))
+            original = {page['number']: {'text': page['generated'], 'reviewed': 0, 'proofreading_note': None}
+                        for page in generated}
+            if original:
+                history.append(db, key, 'recognition', original)
+        self.record_history(db, key, 'before' if history.latest(db, key) else 'initial', only_if_changed=True)
+
+    def list_history(self, key: str, request: Request):
+        with self.database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.find_job(db, key, self.owner_for(request))
+            if not history.latest(db, key) and self.history_parts(db, key):
+                self.capture_history(db, key)
+            return {'versions': history.timeline(db, key)}
+
+    def compare_history(self, key: str, request: Request, base: int, target: int, part: PositiveInt | None = None):
+        with self.database() as db:
+            self.find_job(db, key, self.owner_for(request))
+            return history.compare(db, key, base, target, part)
+
+    def restore_history(self, key: str, restore: history.RestoreVersion, request: Request):
+        owner = self.owner_for(request)
+        with self.database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            job = self.find_job(db, key, owner)
+            if job['status'] in ('queued', 'running') or self.reviews.summary(db, key):
+                raise HTTPException(409, 'Finish recognition and apply or discard the pending review before restoring.')
+            snapshot = history.restore_snapshot(db, key, restore)
+            parts = history.snapshot_parts(db, snapshot)
+            self.record_history(db, key, 'before', only_if_changed=True)
+            for page in self.reviews.score_pages(db, key):
+                part = parts.get(str(page['number']))
+                if part:
+                    db.execute("""
+                        UPDATE pages SET draft=?, reviewed=?, proofreading_note=?, status='ready', error=NULL
+                        WHERE job=? AND number=?
+                    """, (part['text'], part['reviewed'], part['proofreading_note'], key, page['number']))
+                else:
+                    db.execute("""
+                        UPDATE pages SET draft=NULL, reviewed=0, proofreading_note=NULL,
+                            status=CASE WHEN generated IS NOT NULL THEN 'ready' ELSE 'failed' END,
+                            error=CASE WHEN generated IS NOT NULL THEN NULL ELSE error END
+                        WHERE job=? AND number=?
+                    """, (key, page['number']))
+            self.update_job_status(db, key)
+            self.record_history(db, key, 'restore', restored_from=restore.version)
+        return self.job_details(key, owner)
+
     def save(self, key: str, number: int, correction: PageCorrection, request: Request):
         try:
             text = self.validate_score(correction.text)
+            base = self.validate_score(correction.base) if correction.base is not None else None
         except ValidationError as exc:
             raise HTTPException(422, exc.errors()[0]['msg']) from exc
         owner = self.owner_for(request)
@@ -394,11 +466,18 @@ class OmrJobs:
                 raise HTTPException(409, 'Wait until this page finishes conversion.')
             if correction.revision != page_details(page)['revision']:
                 raise HTTPException(409, 'This page changed after it was opened. Reload before saving.')
+            self.capture_history(db, key)
+            if base is not None:
+                parts = self.history_parts(db, key)
+                parts[number] = {'text': base, 'reviewed': page['reviewed'], 'proofreading_note': page['proofreading_note']}
+                history.append(db, key, 'before', parts, only_if_changed=True)
             db.execute("""
                 UPDATE pages SET draft=?, reviewed=?, status='ready', error=NULL,
                     proofreading_note=COALESCE(?, proofreading_note) WHERE job=? AND number=?
             """, (text, correction.reviewed, correction.proofreading_note, key, number))
             self.update_job_status(db, key)
+            action = 'apply' if correction.action == 'apply' else 'review' if correction.reviewed else 'save'
+            self.record_history(db, key, action)
             return page_details(self.find_page(db, key, number, owner))
 
     def save_drafts(self, key: str, drafts: ProjectDrafts, request: Request):
@@ -414,6 +493,7 @@ class OmrJobs:
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
             self.find_job(db, key, owner)
+            self.capture_history(db, key)
             for draft, text in prepared:
                 page = self.find_page(db, key, draft.number, owner)
                 if page['status'] not in ('ready', 'failed') or page_details(page)['revision'] != draft.revision:
@@ -423,6 +503,7 @@ class OmrJobs:
                         proofreading_note=COALESCE(?, proofreading_note) WHERE job=? AND number=?
                 """, (text, draft.reviewed, draft.proofreading_note, key, draft.number))
             self.update_job_status(db, key)
+            self.record_history(db, key, 'save_all')
             return {'pages': {draft.number: page_details(self.find_page(db, key, draft.number, owner)) for draft, _ in prepared}}
 
     def retry(self, key: str, request: Request):
@@ -536,6 +617,8 @@ class OmrJobs:
         else:
             with self.database() as db:
                 self.update_job_status(db, key)
+                if self.history_parts(db, key):
+                    self.record_history(db, key, 'recognition', only_if_changed=True)
         return True
 
     def fail(self, key, error):

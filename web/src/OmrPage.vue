@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, CodeXml, Download,
-  FileMusic, Image, Music2, RotateCcw, UploadCloud, ZoomIn,
+  FileMusic, History, Image, Music2, RotateCcw, UploadCloud, ZoomIn,
 } from '@lucide/vue'
 import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
 import AssistantChat from './AssistantChat.vue'
+import VersionHistory from './VersionHistory.vue'
 import { kernChanges } from './kernReview.js'
 
 const props = defineProps({ taskId: String, settings: Object })
@@ -46,6 +47,7 @@ const resultPane = ref(null)
 const defaultKernWidth = 100 / 3
 const kernWidth = ref(defaultKernWidth)
 const assistant = ref(null)
+const versionHistory = ref(null)
 const agentPreview = ref(null)
 const projectProblem = ref('')
 const exportNotice = ref('')
@@ -382,7 +384,7 @@ function receive(event) {
 
 async function savePage(markReviewed) {
   syncSource()
-  if (!page.value || agentPreview.value || pendingAction.value || (markReviewed ? !reviewable.value : !dirty.value)) return
+  if (!page.value || agentPreview.value || pendingAction.value || (markReviewed ? !reviewable.value : !dirty.value && !reviewable.value)) return
   const savingPage = page.value
   const draft = drafts.value.get(selectedPage.value)
   const url = pageUrl.value
@@ -507,6 +509,52 @@ function decideAgentDraft(accept) {
   saved.value = ''
   renderCurrent()
   rememberDraft(accept ? review.message : undefined)
+}
+
+async function commitPageSuggestion(review) {
+  const savingPage = page.value
+  if (!savingPage || agentPreview.value?.id !== review.id || pendingAction.value) {
+    throw new Error('This suggestion is no longer open.')
+  }
+  pendingAction.value = 'apply'
+  const url = pageUrl.value
+  try {
+    const result = await request(url, json('PUT', {
+      text: review.kern, base: review.base, action: 'apply', revision: savingPage.revision,
+      proofreading_note: review.message,
+    }))
+    if (page.value !== savingPage) return
+    page.value = result
+    agentPreview.value = null
+    drafts.value.delete(selectedPage.value)
+    baseline.value = text.value = result.text
+    reviewed.value = result.reviewed
+    if (summary.value) summary.value.reviewed = result.reviewed
+    renderCurrent()
+    saved.value = 'Suggestion applied and saved to history'
+    void refresh(true)
+  } finally {
+    pendingAction.value = null
+  }
+}
+
+async function restoreProjectVersion(version, head) {
+  syncSource()
+  if (projectDirty.value || agentPreview.value || projectReview.value || running.value || pendingAction.value) {
+    throw new Error('Save your drafts and resolve the open review before restoring.')
+  }
+  pendingAction.value = 'restore'
+  const url = taskUrl.value
+  try {
+    const result = await request(url + '/history/restore', json('POST', { version, head }))
+    if (url !== taskUrl.value) return
+    task.value = result
+    resetPage()
+    await getPage()
+    saved.value = 'Version restored and saved to history'
+  } finally {
+    pendingAction.value = null
+  }
 }
 
 function pageColor(item) {
@@ -659,6 +707,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="omr-tools">
+          <button type="button" class="secondary" @click="versionHistory?.open()"><History :size="16" /> History</button>
           <a class="secondary omr-download" :href="taskUrl + '/source'" download><Download :size="16" /> Original file</a>
           <button v-if="task.assistant_available && !projectReview" type="button" class="secondary"
             :disabled="Boolean(pendingAction) || !task.ready_pages" @click="assistant?.open()">Review pages</button>
@@ -772,7 +821,7 @@ onBeforeUnmount(() => {
               </div>
               <div v-if="page" class="omr-tools">
                 <button v-if="page.generated && (dirty || page.text !== page.generated)" type="button" class="icon-button" aria-label="Restore recognition" title="Restore recognition" :disabled="Boolean(pendingAction || agentPreview) || !previewReady" @click="restoreRecognition"><RotateCcw :size="16" /></button>
-                <button type="button" class="secondary" :disabled="!dirty || Boolean(pendingAction || agentPreview)" @click="savePage(false)">Save draft</button>
+                <button type="button" class="secondary" :disabled="(!dirty && !reviewable) || Boolean(pendingAction || agentPreview)" @click="savePage(false)">Save draft</button>
                 <button type="button" class="primary" :disabled="!reviewable || (reviewed && !dirty) || Boolean(pendingAction || agentPreview)" @click="savePage(true)"><Check :size="15" /> Mark reviewed</button>
               </div>
             </footer>
@@ -782,8 +831,12 @@ onBeforeUnmount(() => {
           :text="text" :ready="Boolean(page && previewReady && text.trim())" :busy="Boolean(pendingAction)"
           :prompt="defaultReviewPrompt" :dirty="projectDirty" :review="projectReview"
           :preview="agentPreview?.project ? null : agentPreview" @preview="previewAgentDraft" @decide="decideAgentDraft"
-          @response="refresh(true)" @select-page="selectPage" />
+          :commit-suggestion="commitPageSuggestion" @response="refresh(true)" @select-page="selectPage" />
       </template>
+
+      <VersionHistory ref="versionHistory" :key="taskId" :endpoint="taskUrl + '/history'" :title="task.title" paged
+        :restore="restoreProjectVersion" :restore-disabled="projectDirty || Boolean(pendingAction || projectReview || agentPreview) || running"
+        empty-message="History appears after recognition or the first saved correction." />
 
       <dialog ref="exportDialog" aria-labelledby="omr-export-heading">
         <form @submit.prevent="exportScore">

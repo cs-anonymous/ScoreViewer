@@ -6,7 +6,7 @@ const props = defineProps({
   endpoint: String, pageNumber: Number, totalPages: Number, prompt: { type: String, default: '' },
   text: String, ready: Boolean, dirty: Boolean, busy: Boolean, preview: Object, review: Object,
   mode: { type: String, default: 'omr' }, label: { type: String, default: 'MuseAgent' },
-  guidance: String, renderPerformance: Function, synthesisStatus: String,
+  guidance: String, renderPerformance: Function, synthesisStatus: String, commitSuggestion: Function,
 })
 const emit = defineEmits(['preview', 'decide', 'response', 'select-page', 'locate', 'open-score'])
 const visible = ref(false)
@@ -108,17 +108,19 @@ async function decide(accepted) {
   const review = props.preview ?? state.value?.suggestion
   if (!review || deciding.value || props.busy) return
   deciding.value = true
+  const endpoint = new URL(props.endpoint, location.origin)
+  endpoint.pathname += '/suggestion'
   try {
-    const endpoint = new URL(props.endpoint, location.origin)
-    endpoint.pathname += '/suggestion'
+    if (accepted && props.preview?.id === review.id && props.commitSuggestion) await props.commitSuggestion(review)
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: review.id }),
     })
     if (!response.ok) throw new Error('Could not update this suggestion.')
-    if (props.preview?.id === review.id) emit('decide', accepted)
+    if (props.preview?.id === review.id && (!accepted || !props.commitSuggestion)) emit('decide', accepted)
     if (state.value) state.value.suggestion = null
+    void readState()
   } catch (error) {
     problem.value = error.message
   } finally {
