@@ -2,6 +2,8 @@ import { reactive } from 'vue'
 
 const audioAssets = new URL('audio/', new URL(import.meta.env.BASE_URL, window.location.origin))
 const defaultSoundFont = new URL('TimGM6mb.sf2', audioAssets)
+// Eight milliseconds of silent PCM. WebKit grants playback to the audio element used in the click.
+const silentWave = 'data:audio/wav;base64,UklGRmQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YUAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA'
 
 function midiBytes(source) {
   const bytes = typeof source === 'string'
@@ -58,7 +60,11 @@ export function usePlayback({ getMidi, getStartTime, onTime } = {}) {
   }
 
   function updateDuration() {
-    state.duration = Number.isFinite(audio.duration) ? audio.duration : 0
+    state.duration = audioUrl && Number.isFinite(audio.duration) ? audio.duration : 0
+  }
+
+  function onEnded() {
+    if (audioUrl && audio.ended) pause()
   }
 
   function pause() {
@@ -103,7 +109,10 @@ export function usePlayback({ getMidi, getStartTime, onTime } = {}) {
     state.loading = true
     try {
       if (!audioUrl) {
-        const data = await getMidi()
+        // Request permission before loading the MIDI, SoundFont, and rendered WAV.
+        audio.src = silentWave
+        void audio.play().catch(() => {})
+        const data = await getMidi(next.signal)
         next.signal.throwIfAborted()
         const rendered = await renderMidi(midiBytes(data), soundFont, next.signal)
         next.signal.throwIfAborted()
@@ -119,7 +128,11 @@ export function usePlayback({ getMidi, getStartTime, onTime } = {}) {
       state.playing = true
       tick()
     } catch (error) {
-      if (!next.signal.aborted) state.error = error.message || String(error)
+      if (!next.signal.aborted) {
+        state.error = error.name === 'NotAllowedError' && audioUrl
+          ? 'Audio is ready. Tap Play again to start it.'
+          : error.message || String(error)
+      }
     } finally {
       if (request === next) {
         request = null
@@ -146,11 +159,11 @@ export function usePlayback({ getMidi, getStartTime, onTime } = {}) {
 
   function dispose() {
     reset()
-    audio.removeEventListener('ended', pause)
+    audio.removeEventListener('ended', onEnded)
     audio.removeEventListener('durationchange', updateDuration)
   }
 
-  audio.addEventListener('ended', pause)
+  audio.addEventListener('ended', onEnded)
   audio.addEventListener('durationchange', updateDuration)
 
   return { state, toggle, play, pause, seek, stop, reset, setRate, setSoundFont, dispose }

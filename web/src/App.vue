@@ -155,9 +155,9 @@ function applyPreferences() {
   })
 }
 
-async function getMidi() {
+async function getMidi(signal) {
   if (performance.value) {
-    const response = await fetch(recordingUrl(current.value.id, performance.value.recording, 'midi'))
+    const response = await fetch(recordingUrl(current.value.id, performance.value.recording, 'midi'), { signal })
     if (!response.ok) throw new Error('The performance MIDI could not be loaded.')
     return response.arrayBuffer()
   }
