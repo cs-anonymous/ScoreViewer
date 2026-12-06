@@ -1128,7 +1128,7 @@ onBeforeUnmount(() => {
       :settings="pageSettings.library" @open="openScore" @import="filePicker.click()" />
 
     <OmrPage v-if="omrRoute" ref="omr" :task-id="omrTask" :sound-font="soundFont"
-      :settings="pageSettings.omr" @navigate="navigate" @open-score="openOmrScore" />
+      :settings="pageSettings.omr" :rate="rate" @rate="rate = $event" @navigate="navigate" @open-score="openOmrScore" />
 
     <AssistantChat v-if="route !== '/' && !(omrRoute && omrTask) && !(reader && current)"
       :key="generalAssistantMode" :mode="generalAssistantMode === 'library' ? 'library' : 'general'"

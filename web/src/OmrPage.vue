@@ -6,12 +6,14 @@ import {
 } from '@lucide/vue'
 import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
 import AssistantChat from './AssistantChat.vue'
+import PlaybackSpeed from './PlaybackSpeed.vue'
+import PlaybackTimeline from './PlaybackTimeline.vue'
 import VersionHistory from './VersionHistory.vue'
 import { kernChanges } from './kernReview.js'
 import { usePlayback } from './usePlayback.js'
 
-const props = defineProps({ taskId: String, settings: Object, soundFont: Object })
-const emit = defineEmits(['navigate', 'open-score'])
+const props = defineProps({ taskId: String, settings: Object, soundFont: Object, rate: { type: Number, required: true } })
+const emit = defineEmits(['navigate', 'open-score', 'rate'])
 
 const statuses = { queued: 'Queued', running: 'Recognizing', ready: 'Recognized', failed: 'Needs attention' }
 const blankPage = '**kern\t**kern\n*clefF4\t*clefG2\n=1\t=1\n1r\t1r\n==\t==\n*-\t*-\n'
@@ -97,12 +99,47 @@ const validExportRange = computed(() => {
     task.value.pages.slice(start - 1, end).every(item => item.status === 'ready' && !drafts.value.has(item.number))
 })
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-const audio = usePlayback({ getMidi: () => editor.value.contentWindow.ScoreViewer.getMidi() })
+const pagePosition = ref(0)
+const scoreDuration = ref(0)
+let timelineVersion = 0
+const audio = usePlayback({
+  getMidi: () => editor.value.contentWindow.ScoreViewer.getMidi(),
+  getStartTime: () => pagePosition.value,
+  onTime: seconds => { pagePosition.value = seconds },
+})
+const pageDuration = computed(() => audio.state.duration || scoreDuration.value)
 watch(() => props.soundFont, font => audio.setSoundFont(font), { immediate: true })
+watch(() => props.rate, rate => audio.setRate(rate), { immediate: true })
+
+function resetPagePlayback() {
+  timelineVersion++
+  audio.reset()
+  pagePosition.value = 0
+  scoreDuration.value = 0
+}
+
+async function loadPageDuration() {
+  const version = ++timelineVersion
+  try {
+    const events = await editor.value.contentWindow.ScoreViewer.getTimemap()
+    const end = events.at(-1)?.tstamp
+    if (version === timelineVersion && Number.isFinite(end)) scoreDuration.value = end / 1000
+  } catch {
+    // The rendered audio supplies the duration if the score timemap is unavailable.
+  }
+}
+
+function seekPage(seconds) {
+  pagePosition.value = seconds
+  audio.seek(seconds)
+}
 
 function togglePagePlayback() {
   if (audio.state.loading || audio.state.playing) audio.stop()
-  else if (renderable.value) void audio.play()
+  else if (renderable.value) {
+    if (pageDuration.value > 0 && pagePosition.value >= pageDuration.value - .02) seekPage(0)
+    void audio.play()
+  }
 }
 
 async function request(url, options) {
@@ -164,7 +201,7 @@ function beforeUnload(event) {
 
 function resetPage() {
   pageRequest?.abort()
-  audio.reset()
+  resetPagePlayback()
   editor.value?.contentWindow?.ScoreViewer?.clearReview()
   agentPreview.value = null
   page.value = null
@@ -357,7 +394,7 @@ function checkViewer() {
 function renderCurrent() {
   const viewer = editor.value?.contentWindow?.ScoreViewer
   if (!viewer || !previewReady.value || !page.value) return
-  audio.reset()
+  resetPagePlayback()
   renderable.value = false
   renderError.value = ''
   const prior = text.value
@@ -378,17 +415,20 @@ function receive(event) {
       checkViewer()
       break
     case 'scoreviewer:change':
-      audio.reset()
+      resetPagePlayback()
       syncSource()
       renderable.value = false
       saved.value = ''
       break
     case 'scoreviewer:rendered':
       renderable.value = Boolean(event.data.pages > 0 && text.value.trim())
-      if (renderable.value) renderError.value = ''
+      if (renderable.value) {
+        renderError.value = ''
+        void loadPageDuration()
+      }
       break
     case 'scoreviewer:error':
-      audio.reset()
+      resetPagePlayback()
       renderable.value = false
       renderError.value = event.data.message
       break
@@ -477,7 +517,7 @@ function previewAgentDraft(review) {
   syncSource()
   if (!previewReady.value || pendingAction.value || text.value !== review.base || agentPreview.value?.project) return
   const viewer = editor.value.contentWindow.ScoreViewer
-  audio.reset()
+  resetPagePlayback()
   agentPreview.value = review
   renderable.value = false
   viewer.open(review.kern)
@@ -821,9 +861,11 @@ onBeforeUnmount(() => {
                     <Play v-else :size="14" />
                     {{ audio.state.loading ? 'Cancel' : audio.state.playing ? 'Stop' : 'Play page' }}
                   </button>
+                  <PlaybackSpeed :rate="rate" @rate="emit('rate', $event)" />
                 </div>
               </div>
             </header>
+            <PlaybackTimeline v-if="page" inline :position="pagePosition" :duration="pageDuration" :rate="rate" @seek="seekPage" />
             <p v-if="summary?.error" class="omr-pane-notice">{{ summary.error }}</p>
             <p v-if="page?.generated?.startsWith('!! Transcoda stopped before completing this page.')" class="omr-pane-notice">
               Recognition stopped before the end of this page. Check it against the original.
