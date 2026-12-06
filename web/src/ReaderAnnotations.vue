@@ -1,13 +1,13 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Download, Pencil, Upload, X } from '@lucide/vue'
 import { ANNOTATION_TYPES as types, byScoreOrder, formatAnnotationTsv as format, parseAnnotationTsv as parse, splitAnnotationGroup } from './annotationTsv.js'
 
 const props = defineProps({
   score: Object, viewer: Object, rendered: Boolean, blocked: Boolean,
-  open: Boolean, currentPage: Number, composer: Object,
+  open: Boolean, currentPage: Number, composer: Object, agentState: Object,
 })
-const emit = defineEmits(['inspect-group'])
+const emit = defineEmits(['inspect-group', 'agent-run', 'agent-refresh', 'agent-stop'])
 const layer = shallowRef(null)
 const groups = ref([])
 const raw = ref('')
@@ -51,10 +51,12 @@ const instructions = computed({
 })
 const tasks = ref(['identify_chords', 'trace_melody', 'suggest_fingering'])
 const fingeringMode = ref('difficult_passages')
-const progress = ref('')
+const submitting = ref(false)
+const agentRun = computed(() => props.agentState?.run)
+const progress = computed(() => submitting.value || (agentRun.value?.operation === 'annotate' && agentRun.value.state === 'running'))
+const proposing = computed(() => agentRun.value?.state === 'running')
 const proposals = ref([])
 const excluded = ref([])
-const chat = computed(() => props.score.annotationConversation ?? [])
 const draftRevision = ref(0)
 const proposalRevision = ref(null)
 const file = ref(null)
@@ -73,9 +75,8 @@ const filteredGroups = computed(() => filter.value ? groups.value.filter(group =
 const validPages = computed(() => Number.isInteger(pageFrom.value) && Number.isInteger(pageThrough.value) &&
   pageFrom.value >= 1 && pageFrom.value <= pageThrough.value && pageThrough.value <= pageCount.value)
 const selectedNotes = computed(() => selection.value.filter(id => layer.value?.targets[id]?.kind === 'note'))
-const canSend = computed(() => canEdit.value && !syntax.value && !isDirty.value && tasks.value.length && validPages.value)
+const canSend = computed(() => Boolean(props.agentState?.id && props.agentState.available) && !proposing.value && canEdit.value && !syntax.value && !isDirty.value && tasks.value.length && validPages.value)
 const assistantProblem = ref('')
-const proposalList = ref(null)
 
 function setOverlay() {
   const view = props.viewer
@@ -131,7 +132,7 @@ async function load([id, revision], prior) {
   selectedGroup.value = ''
   imported.value = null
   loading.value = false
-  problem.value = syntax.value = message.value = progress.value = assistantProblem.value = ''
+  problem.value = syntax.value = message.value = assistantProblem.value = ''
   if (!id || !revision) return
   loading.value = true
   const url = endpoint.value
@@ -368,63 +369,58 @@ async function openAssistant() {
   }
 }
 
-function addChatMessage(role, text) {
-  const score = props.score
-  score.annotationConversation ??= []
-  score.annotationConversation.push({ id: crypto.randomUUID(), role, text, created_at: new Date().toISOString() })
-}
+watch([() => props.agentState?.annotations?.id, () => props.agentState?.id, layer], () => {
+  const artifact = props.agentState?.annotations
+  proposals.value = []
+  excluded.value = []
+  if (!artifact || !layer.value) return
+  if (artifact.score_revision !== layer.value.score_revision || artifact.layer_revision !== layer.value.revision) {
+    assistantProblem.value = 'The score or annotations changed after generation. Generate suggestions for this version.'
+    return
+  }
+  proposalRevision.value = artifact.layer_revision
+  assistantProblem.value = ''
+  try {
+    proposals.value = parse(format(layer.value, artifact.groups), layer.value)
+  } catch (error) {
+    assistantProblem.value = error.message
+  }
+}, { immediate: true })
 
 async function suggest() {
   if (!canSend.value || progress.value) return
-  proposalRevision.value = layer.value.revision
   const request = new AbortController()
   assistantRequest?.abort()
   assistantRequest = request
-  progress.value = 'Preparing the selected music…'
+  submitting.value = true
   assistantProblem.value = ''
-  proposals.value = []
-  excluded.value = []
-  const prompt = instructions.value.trim()
-  const previous = chat.value.slice(-4).map(item => item.text.slice(0, 4000))
   const range = { start_page: pageFrom.value, end_page: pageThrough.value }
-  const label = range.start_page === range.end_page ? `Page ${range.start_page}` : `Pages ${range.start_page}–${range.end_page}`
-  addChatMessage('user', `${label}
-${prompt}`.trim())
   try {
     const response = await api(endpoint.value + '/assist', body('POST', {
-      score_revision: layer.value.score_revision, ...range, hand: assistantHand.value,
-      tasks: tasks.value, instructions: prompt, fingeringMode: fingeringMode.value, previous,
+      thread: props.agentState.id, score_revision: layer.value.score_revision, ...range, hand: assistantHand.value,
+      tasks: tasks.value, instructions: instructions.value.trim(), fingeringMode: fingeringMode.value,
     }, request.signal))
-    const stream = response.body.pipeThrough(new TextDecoderStream()).getReader()
-    let remaining = ''
-    let completed = false
-    for (;;) {
-      const chunk = await stream.read()
-      if (request.signal.aborted) return
-      remaining += chunk.value ?? ''
-      const lines = remaining.split('\n')
-      remaining = lines.pop()
-      if (chunk.done && remaining.trim()) lines.push(remaining)
-      for (const line of lines.filter(Boolean)) {
-        const result = JSON.parse(line)
-        if (result.error) throw new Error(result.error)
-        if (result.progress) progress.value = result.progress
-        if (result.groups) {
-          completed = true
-          proposals.value = parse(format(layer.value, result.groups), layer.value)
-          const messages = [...result.notes, ...result.rejected]
-          addChatMessage('assistant', [`${proposals.value.length} groups proposed.`, ...messages].join('\n'))
-          await nextTick()
-          proposalList.value?.scrollIntoView({ block: 'nearest' })
-        }
-      }
-      if (chunk.done) break
-    }
-    if (!completed) throw new Error('The assistant stopped before completing the request.')
+    const result = await response.json()
+    if (!request.signal.aborted) emit('agent-run', result.run)
   } catch (error) {
     if (!request.signal.aborted) assistantProblem.value = error.message
   } finally {
-    if (assistantRequest === request) progress.value = ''
+    if (assistantRequest === request) submitting.value = false
+  }
+}
+
+async function dismissProposals() {
+  const artifact = props.agentState?.annotations
+  if (!artifact) return
+  try {
+    const url = endpoint.value.replace(/\/annotations$/, '/chat/suggestion')
+    await api(url, body('POST', { thread: props.agentState.id, id: artifact.id, operation: 'annotate' }))
+    proposals.value = []
+    excluded.value = []
+    assistantProblem.value = ''
+    emit('agent-refresh')
+  } catch (error) {
+    assistantProblem.value = error.message
   }
 }
 
@@ -439,11 +435,7 @@ async function applyProposals() {
     assistantProblem.value = problem.value
     return
   }
-  proposals.value = []
-  excluded.value = []
-  assistantProblem.value = ''
-  addChatMessage('assistant', `Applied ${entries.length} annotation groups.`)
-
+  await dismissProposals()
 }
 
 function editTsvKey(event) {
@@ -483,7 +475,7 @@ function inspectProposal(group) {
   locate(group)
 }
 
-defineExpose({ pick, selectGroup, openAssistant, progress })
+defineExpose({ pick, selectGroup, openAssistant })
 </script>
 
 <template>
@@ -641,9 +633,9 @@ defineExpose({ pick, selectGroup, openAssistant, progress })
       <p v-if="assistantProblem" role="alert">{{ assistantProblem }}</p>
       <div class="annotation-actions">
         <button class="primary" type="submit" :disabled="!canSend || Boolean(progress)">Send</button>
-        <button v-if="progress" class="secondary" type="button" @click="assistantRequest?.abort()">Cancel</button>
+        <button v-if="progress" class="secondary" type="button" @click="emit('agent-stop')">Cancel</button>
       </div>
-      <section v-if="proposals.length" ref="proposalList" class="annotation-fields" aria-label="Suggested annotations">
+      <section v-if="proposals.length" class="annotation-fields" aria-label="Suggested annotations">
         <strong>Suggested groups</strong>
         <div v-for="group in proposals" :key="group.id" class="annotation-actions">
           <label><input type="checkbox" :checked="!excluded.includes(group.id)" @change="excluded = $event.target.checked ? excluded.filter(id => id !== group.id) : [...excluded, group.id]" />
@@ -652,7 +644,7 @@ defineExpose({ pick, selectGroup, openAssistant, progress })
         </div>
         <div class="annotation-actions">
           <button class="primary" type="button" :disabled="!canEdit || Boolean(syntax) || excluded.length === proposals.length" @click="applyProposals">Apply annotations</button>
-          <button class="secondary" type="button" @click="proposals = []; excluded = []">Discard suggestions</button>
+          <button class="secondary" type="button" @click="dismissProposals">Discard suggestions</button>
         </div>
       </section>
     </form>

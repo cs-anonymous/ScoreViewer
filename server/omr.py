@@ -1,5 +1,6 @@
 """Persistent recognition queue and page review endpoints."""
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -22,7 +23,9 @@ from pydantic import BaseModel, Field, PositiveInt, StringConstraints, Validatio
 
 from . import history
 from .omr_assistant import ChatText, available
-from .omr_chat import ChatRequest, ChatStore, Context, OmrChat, ReviewDecision
+from .agent_store import AgentStore
+from .agent_tools import start_mcp_job
+from .omr_chat import ChatRequest, Context, OmrChat, ReviewDecision
 from .omr_engine import recognize_pages, stage_source
 from .omr_kern import combine_pages
 from .omr_review import ProjectReviews, ReviewPrompt
@@ -107,7 +110,7 @@ class OmrJobs:
         self.owner_for = owner_for
         self.wake = threading.Event()
         self.stop = threading.Event()
-        self.chat = OmrChat(ChatStore(self.database), self.prepare_chat_kern, self.validate_chat_kern, self.root)
+        self.chat = OmrChat(AgentStore(self.database), self.prepare_chat_kern, self.validate_chat_kern, self.root)
         self.reviews = ProjectReviews(self, page_details)
         self.router = APIRouter(prefix='/api/omr', tags=['omr'])
         routes = [
@@ -187,6 +190,7 @@ class OmrJobs:
 
     def start(self):
         self.prepare_database()
+        self.chat.recover()
         self.stop.clear()
         self.thread = threading.Thread(target=self.run_queue, name='scoreviewer-omr', daemon=True)
         self.thread.start()
@@ -312,52 +316,58 @@ class OmrJobs:
             return {**page_details(self.find_page(db, key, number, self.owner_for(request))),
                     'project_suggestion': self.reviews.suggestion(db, key, number)}
 
-    def chat_context(self, key: str, number: int, request: Request, kern=None, automatic=False,
-                     project_review=False, page_range=None, *, require_recognition=False):
+    def project_context(self, key: str, request: Request):
         owner = self.owner_for(request)
         with self.database() as db:
-            page = self.find_page(db, key, number, owner)
-            if require_recognition and page['status'] not in ('ready', 'failed'):
-                raise HTTPException(409, 'Wait until this page finishes conversion.')
-        if not available():
-            raise HTTPException(503, 'The OMR assistant has no vision model configured.')
-        start = (lambda prompt: self.reviews.start(key, owner, prompt, page_range)) if project_review else None
-        return Context(owner, key, number, kern, self.root / key / f'page-{number}.png', automatic, start)
+            job = self.find_job(db, key, owner)
+        return Context(owner, 'omr', key, job['title'] or job['filename'])
+
+    def chat_context(self, key: str, number: int, request: Request, kern=None, *, require_recognition=False):
+        project = self.project_context(key, request)
+        with self.database() as db:
+            page = self.find_page(db, key, number, project.owner)
+        if require_recognition and page['status'] not in ('ready', 'failed'):
+            raise HTTPException(409, 'Wait until this page finishes conversion.')
+        detail = page_details(page)
+        return Context(project.owner, 'omr', key, project.title, page=number, kern=kern or detail.get('text'),
+                       revision=detail['revision'], image=self.root / key / f'page-{number}.png')
 
     async def chat_page(self, key: str, number: int, conversation: ChatRequest, request: Request):
-        context = self.chat_context(
-            key, number, request, conversation.kern, conversation.automatic,
-            conversation.project_review, conversation.page_range,
-            require_recognition=not conversation.project_review,
-        )
-        return await self.chat.handle(conversation, context)
+        context = self.chat_context(key, number, request, conversation.kern,
+                                    require_recognition=conversation.operation not in ('review', 'transcoda'))
+        if conversation.operation == 'review':
+            summary = await asyncio.to_thread(self.reviews.start, key, context.owner, conversation.question,
+                                              conversation.page_range, thread=conversation.thread)
+            return {'run': summary['agent_run']}
+        if conversation.operation == 'transcoda':
+            async def recognize(history, emit):
+                await start_mcp_job('transcoda', lambda: self.retry_recognition(key, context.owner), emit)
+                last = None
+                while True:
+                    job = await asyncio.to_thread(self.job_details, key, context.owner)
+                    if job['status'] == 'failed':
+                        raise HTTPException(422, job.get('error') or 'Transcoda could not recognize all remaining pages.')
+                    if job['status'] == 'ready':
+                        return 'Transcoda recognition completed.', None
+                    progress = f"Transcoda · {job['ready_pages']} of {job['total_pages']} pages recognized"
+                    if progress != last:
+                        emit('progress', message=progress)
+                        last = progress
+                    await asyncio.sleep(1)
+            return self.chat.submit(context, conversation.thread, 'transcoda', 'Retry Transcoda recognition',
+                                    recognize, require_model=False)
 
-    def chat_state(self, key: str, number: int, request: Request):
-        if not available():
-            with self.database() as db:
-                self.find_page(db, key, number, self.owner_for(request))
-            return {'available': False}
-        context = self.chat_context(key, number, request)
-        state = self.chat.state(context)
-        messages = self.chat.store.transcript(state['thread'], context)
+        return await self.chat.send(context, conversation)
+
+    def chat_state(self, key: str, number: int, request: Request, thread: str | None = None):
+        state = self.chat.state(self.chat_context(key, number, request), thread)
         with self.database() as db:
             review = self.reviews.summary(db, key)
-        if review:
-            existing = {entry['text'] for entry in messages}
-            if review['prompt'] not in existing:
-                messages.append({'id': 'review-prompt', 'role': 'user', 'text': review['prompt']})
-            for page in review['pages']:
-                text = f"Page {page['number']} · {page['message']}"
-                if page['message'] and text not in existing and not any(
-                    entry.get('page') == page['number'] and entry['text'].endswith(' · ' + page['message'])
-                    for entry in messages
-                ):
-                    messages.append({'id': f"review-page-{page['number']}", 'role': 'assistant', 'text': text,
-                                     'page': page['number']})
-        return {'available': True, **state, 'messages': messages}
+        state['project_review'] = review if review and review['thread'] in (None, state['id']) else None
+        return state
 
     def chat_decision(self, key: str, number: int, decision: ReviewDecision, request: Request):
-        self.chat.store.clear_suggestion(self.chat_context(key, number, request), decision.id)
+        self.chat.dismiss(self.chat_context(key, number, request), decision)
         return Response(status_code=204)
 
     def expired_assistant(self, key: str, number: int, request: Request):
@@ -515,7 +525,9 @@ class OmrJobs:
             return {'pages': {draft.number: page_details(self.find_page(db, key, draft.number, owner)) for draft, _ in prepared}}
 
     def retry(self, key: str, request: Request):
-        owner = self.owner_for(request)
+        return self.retry_recognition(key, self.owner_for(request))
+
+    def retry_recognition(self, key, owner):
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
             job = self.find_job(db, key, owner)

@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, PositiveInt, StringConstraints
 
 from .annotations import COLORS, DESCRIPTION, DIGEST, DIGIT, AnnotationGroup, split_group, validate_groups
-from .omr_assistant import request_reply
+from .agent_model import run_agent
 
 
 Task = Literal['identify_chords', 'trace_melody', 'suggest_fingering']
@@ -176,7 +176,7 @@ def overlaps(first, second):
     return max(start_a, start_b) < min(start_a + length_a, start_b + length_b)
 
 
-def propose(request, index, scope):
+async def propose(request, index, scope, emit=None):
     events, beats, allowed_notes, allowed_beats = scope
     groups, messages, rejected = [], [], []
     by_measure = defaultdict(list)
@@ -212,7 +212,8 @@ def propose(request, index, scope):
                                previous=request.previous, editableNoteIds=sorted(note_ids), editableBeatIds=sorted(beat_ids),
                                events=[{key: value for key, value in event.items() if key != 'target'}
                                        for event in sorted(window.values(), key=position)])
-                reply = request_reply(SYSTEM, json.dumps(payload, ensure_ascii=False), [], ProposalReply)
+                reply = await run_agent(SYSTEM, json.dumps(payload, ensure_ascii=False),
+                                        output_type=ProposalReply, output_tool='propose_annotations', emit=emit)
                 parts, issues = parse_proposals(reply, request, window, beats, note_ids, beat_ids, index)
                 groups.extend(parts)
                 messages.extend(reply.notes)

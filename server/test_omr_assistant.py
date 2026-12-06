@@ -1,49 +1,68 @@
 import json
-from email.message import Message
-from io import BytesIO
-from unittest import TestCase
-from unittest.mock import patch
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
 
-from fastapi import HTTPException
+from openai import AsyncOpenAI
+import httpx2 as httpx
 
-from .omr_assistant import AssistantReply, AssistantRequest, proofread, request_reply
-
-
-def completion(message):
-    response = BytesIO(json.dumps({
-        'choices': [{'message': {'content': json.dumps(message)}, 'finish_reason': 'stop'}],
-    }).encode())
-    response.headers = Message()
-    response.headers['Content-Type'] = 'application/json'
-    return response
+from .agent_model import run_agent
+from .omr_assistant import AssistantRequest, LocationReply, propose_kern
 
 
-class ScoreChatReplyTests(TestCase):
-    @patch.dict('os.environ', {'SCOREVIEWER_OMR_AI_MODEL': 'test', 'SCOREVIEWER_OMR_AI_URL': 'https://example.com'})
-    def test_form_analysis_survives_excess_locations_and_receives_annotations_as_text(self):
-        message = '全曲以 d 小调为主。'
-        response = completion({'message': message, 'kern': None,
-                               'locations': [{'line': 0}, *[{'line': n} for n in range(1, 68)]]})
+class LocationTests(TestCase):
+    def test_valid_locations_survive_extra_and_invalid_entries(self):
+        reply = LocationReply.model_validate({
+            'message': '全曲以 d 小调为主。',
+            'locations': [{'line': 0}, *[{'line': n} for n in range(1, 68)]],
+        })
+        self.assertEqual([point.line for point in reply.locations], list(range(1, 21)))
+
+
+class MuseAgentModelTests(IsolatedAsyncioTestCase):
+    async def test_plain_responses_stream_text_before_the_result(self):
+        def event(kind, **data):
+            return 'data: ' + json.dumps({'type': kind, **data}) + '\n\n'
+
+        async def provider(request):
+            payload = json.loads(request.content)
+            self.assertEqual(request.url.path, '/v1/responses')
+            self.assertTrue(payload['stream'])
+            self.assertFalse(payload['store'])
+            self.assertFalse(payload.get('tools'))
+            output = {'id': 'msg_test', 'type': 'message', 'role': 'assistant', 'status': 'completed',
+                      'content': [{'type': 'output_text', 'text': 'First second', 'annotations': []}]}
+            response = {'id': 'resp_test', 'model': 'test', 'created_at': 1, 'status': 'completed',
+                        'object': 'response', 'output': [output],
+                        'usage': {'input_tokens': 2, 'output_tokens': 3, 'total_tokens': 5}}
+            partial = {'item_id': output['id'], 'output_index': 0, 'content_index': 0}
+            stream = (
+                event('response.created', response={**response, 'output': [], 'status': 'in_progress'}) +
+                event('response.output_item.added', output_index=0, item={**output, 'content': [], 'status': 'in_progress'}) +
+                event('response.content_part.added', **partial, part={'type': 'output_text', 'text': '', 'annotations': []}) +
+                event('response.output_text.delta', **partial, delta='First') +
+                event('response.output_text.delta', **partial, delta=' second') +
+                event('response.output_item.done', output_index=0, item=output) +
+                event('response.completed', response=response)
+            )
+            return httpx.Response(200, content=stream, headers={'Content-Type': 'text/event-stream'})
+
+        chunks = []
+        with patch.dict('os.environ', {'SCOREVIEWER_OMR_AI_MODEL': 'test', 'SCOREVIEWER_OMR_AI_URL': 'https://example.com/v1'}):
+            client = AsyncOpenAI(api_key='test', base_url='https://example.com/v1',
+                                 http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)))
+            with patch('server.agent_model.open_client', return_value=client):
+                result = await run_agent('Answer briefly.', 'Analyze this score.',
+                                         emit=lambda kind, **data: chunks.append(data['text']) if kind == 'text' else None)
+        self.assertEqual(chunks, ['First', ' second'])
+        self.assertEqual(result, 'First second')
+
+    @patch('server.omr_assistant.run_agent', new_callable=AsyncMock)
+    async def test_explicit_score_edit_receives_text_annotations(self, model):
         kern = '**kern\n4d\n*-\n'
         group = {'type': 'text', 'page': 1, 'description': '既有批注', 'items': [{'text': '主部'}]}
-        with patch('server.omr_assistant.urlopen', return_value=response) as send:
-            reply = proofread(None, 0, kern, AssistantRequest(question='请分析曲式', kern=kern),
-                              annotations=[group])
-        self.assertEqual(reply.message, message)
-        self.assertIsNone(reply.kern)
-        self.assertEqual([point.line for point in reply.locations], list(range(1, 21)))
-        provider_request = json.loads(send.call_args.args[0].data)
-        content = provider_request['messages'][-1]['content']
-        self.assertTrue(all(part['type'] == 'text' for part in content))
-        self.assertIn('2| 4d', content[0]['text'])
-        self.assertEqual(json.loads(content[1]['text'].split('\n', 1)[1]), [group])
-
-    @patch.dict('os.environ', {'SCOREVIEWER_OMR_AI_MODEL': 'test', 'SCOREVIEWER_OMR_AI_URL': 'https://example.com'})
-    def test_schema_error_identifies_the_request_modality(self):
-        for vision in (False, True):
-            with self.subTest(vision=vision), patch('server.omr_assistant.urlopen', return_value=completion({})):
-                with self.assertLogs('server.omr_assistant', level='WARNING'):
-                    with self.assertRaises(HTTPException) as error:
-                        request_reply('system', 'request', [], AssistantReply, vision)
-                self.assertEqual(error.exception.status_code, 502)
-                self.assertIn('vision' if vision else 'text', error.exception.detail)
+        await propose_kern(None, 0, kern, AssistantRequest(question='改成降 D', kern=kern), annotations=[group])
+        content = model.call_args.args[1]
+        self.assertTrue(all(isinstance(part, str) for part in content))
+        self.assertIn('4d', content[0])
+        self.assertEqual(json.loads(content[1].split('\n', 1)[1]), [group])
+        self.assertEqual(model.call_args.kwargs['output_tool'], 'propose_kern')

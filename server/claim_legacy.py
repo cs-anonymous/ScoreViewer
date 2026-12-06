@@ -55,6 +55,10 @@ def main() -> None:
     with FileLock(omr.root / 'ownership.lock'):
         scores = assign_scores(account['id'], previous_owner)
         with omr.database() as db:
+            db.execute("""
+                UPDATE agent_threads SET owner=? WHERE scope='omr' AND owner IS ?
+                AND resource IN (SELECT id FROM jobs WHERE owner IS ?)
+            """, (account['id'], previous_owner, previous_owner))
             jobs = db.execute('UPDATE jobs SET owner = ? WHERE owner IS ?', (account['id'], previous_owner)).rowcount
     print(f'Assigned {scores} scores and {jobs} OMR jobs to {args.username}.')
 

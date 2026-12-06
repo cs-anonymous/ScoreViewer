@@ -327,3 +327,20 @@ dialog p[role=alert] { color: #853b20; }
   .annotation-panel { border-right: 0; }
   .annotation-tsv { min-height: 9rem; height: 17dvh; }
 }
+
+.workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; position: relative; }
+.workspace-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.agent-app { height: 100dvh; min-height: 0; overflow: hidden; }
+.home-workspace { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100dvh; }
+.assistant-layout { grid-template-columns: minmax(0, 3fr) minmax(18rem, 1fr); }
+.assistant-dock { min-width: 0; min-height: 0; align-self: start; position: sticky; top: 0; height: calc(100dvh - 64px); border-left: 1px solid var(--line); }
+.reader-app .assistant-dock { height: 100%; }
+.home-workspace .assistant-dock { height: 100dvh; }
+.assistant-expanded { grid-template-columns: minmax(0, 1fr); }
+.assistant-expanded > .workspace-content, .assistant-expanded > .home-page { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+.assistant-expanded > .assistant-dock { border-left: 0; }
+@media (max-width: 760px) {
+  .assistant-layout { grid-template-columns: minmax(0, 1fr); }
+  .assistant-layout > .workspace-content, .assistant-layout > .home-page { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+  .assistant-layout > .assistant-dock { border-left: 0; }
+}

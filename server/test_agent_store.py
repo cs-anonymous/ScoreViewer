@@ -1,0 +1,58 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from fastapi import HTTPException
+
+from .omr import OmrJobs
+
+
+class AgentStoreTests(TestCase):
+    def setUp(self):
+        self.addCleanup((root := TemporaryDirectory()).cleanup)
+        self.jobs = OmrJobs(Path(root.name), str, None, None)
+        self.store = self.jobs.chat.store
+
+    def test_migrates_transcript_and_pending_edit_once(self):
+        with self.jobs.database() as db:
+            db.executescript("""
+                CREATE TABLE omr_chat_threads (position INTEGER, owner TEXT, job TEXT, page INTEGER, id TEXT, metadata TEXT);
+                CREATE TABLE omr_chat_items (position INTEGER, thread TEXT, item TEXT);
+            """)
+            metadata = {'metadata': {'pages': {'0': {'suggestion': {'id': 'preview', 'kern': '4d', 'base': '4c'}}}}}
+            item = {'id': 'old-message', 'type': 'user_message', 'content': [{'text': 'Change C to D'}]}
+            db.execute('INSERT INTO omr_chat_threads VALUES (1,?,?,0,?,?)',
+                       ('alice', 'reader:sample', 'old-thread', json.dumps(metadata)))
+            db.execute('INSERT INTO omr_chat_items VALUES (1,?,?)', ('old-thread', json.dumps(item)))
+
+        self.jobs.prepare_database()
+        self.jobs.prepare_database()
+        state = self.store.state('alice', 'old-thread', 'score', 'sample', 0)
+        self.assertEqual([item['id'] for item in state['messages']], ['old-message'])
+        self.assertEqual(state['suggestion']['id'], 'preview')
+        for owner, score in (('bob', 'sample'), ('alice', 'other')):
+            with self.assertRaises(HTTPException) as error:
+                self.store.state(owner, 'old-thread', 'score', score, 0)
+            self.assertEqual(error.exception.status_code, 404)
+
+    def test_persists_ordered_events_for_reconnection_with_isolated_runs(self):
+        self.jobs.prepare_database()
+        with self.jobs.database() as db:
+            thread = self.store.create(db, 'alice', 'general', '', 'General')['id']
+        self.store.start('running', thread, 'ask', 0, 'Question')
+        with self.assertRaises(HTTPException) as error:
+            self.store.start('duplicate', thread, 'ask', 0, 'Question')
+        self.assertEqual(error.exception.status_code, 409)
+        self.store.publish('running', 'text', text='First')
+        state, events = self.store.events('alice', 'running', 0)
+        self.assertEqual(state, 'running')
+        first = events[0]['seq']
+        self.store.publish('running', 'text', text=' Second')
+        self.store.finish('running', thread, 'First Second')
+        state, replay = self.store.events('alice', 'running', first)
+        self.assertEqual(state, 'completed')
+        self.assertEqual([json.loads(item['payload'])['type'] for item in replay], ['text', 'done'])
+        with self.assertRaises(HTTPException) as error:
+            self.store.events('bob', 'running', first)
+        self.assertEqual(error.exception.status_code, 404)

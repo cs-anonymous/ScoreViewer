@@ -12,8 +12,11 @@ import VersionHistory from './VersionHistory.vue'
 import { kernChanges } from './kernReview.js'
 import { usePlayback } from './usePlayback.js'
 
-const props = defineProps({ taskId: String, settings: Object, soundFont: Object, rate: { type: Number, required: true } })
-const emit = defineEmits(['navigate', 'open-score', 'rate'])
+const props = defineProps({
+  taskId: String, settings: Object, soundFont: Object, rate: { type: Number, required: true },
+  assistantDock: Object, assistantOpen: Boolean, assistantExpanded: Boolean, assistantThread: String, initialPage: Number,
+})
+const emit = defineEmits(['navigate', 'open-score', 'rate', 'assistant-toggle', 'assistant-expand', 'open-agent'])
 
 const statuses = { queued: 'Queued', running: 'Recognizing', ready: 'Recognized', failed: 'Needs attention' }
 const blankPage = '**kern\t**kern\n*clefF4\t*clefG2\n=1\t=1\n1r\t1r\n==\t==\n*-\t*-\n'
@@ -298,7 +301,7 @@ watch(() => props.taskId, () => {
   exportNotice.value = ''
   drafts.value.clear()
   resetPage()
-  selectedPage.value = 1
+  selectedPage.value = props.assistantThread ? (props.initialPage || 1) : 1
   originalExpanded.value = false
   kernWidth.value = defaultKernWidth
   void refresh()
@@ -773,7 +776,7 @@ onBeforeUnmount(() => {
           <button type="button" class="secondary" @click="versionHistory?.open()"><History :size="16" /> History</button>
           <a class="secondary omr-download" :href="taskUrl + '/source'" download><Download :size="16" /> Original file</a>
           <button v-if="task.assistant_available && !projectReview" type="button" class="secondary"
-            :disabled="Boolean(pendingAction) || !task.ready_pages" @click="assistant?.open()">Review pages</button>
+            :disabled="Boolean(pendingAction) || !task.ready_pages" @click="assistant?.openReview()">Review pages</button>
           <button v-if="projectDirty" type="button" class="primary" :disabled="Boolean(pendingAction)"
             @click="saveAllDrafts">Save all drafts</button>
           <button v-if="task.status === 'failed'" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="retry">
@@ -902,9 +905,12 @@ onBeforeUnmount(() => {
             </footer>
           </section>
         </div>
-        <AssistantChat ref="assistant" :key="taskId" label="OMR assistant" :endpoint="pageUrl + '/chat'" :page-number="selectedPage" :total-pages="task.total_pages"
-          :text="text" :ready="Boolean(page && previewReady && text.trim())" :busy="Boolean(pendingAction)"
-          :prompt="defaultReviewPrompt" :dirty="projectDirty" :review="projectReview"
+        <AssistantChat ref="assistant" :key="taskId" :endpoint="pageUrl + '/chat'" :guidance="projectTitle(task)" :page-number="selectedPage" :total-pages="task.total_pages"
+          :text="text" :revision="page?.revision" :ready="Boolean(page && previewReady && text.trim())" :busy="Boolean(pendingAction)"
+          :dock="assistantDock" :open="assistantOpen" :expanded="assistantExpanded" :selected-thread="assistantThread"
+          :resource-title="projectTitle(task)" @toggle="emit('assistant-toggle', $event)" @expand="emit('assistant-expand')"
+          @open-agent="emit('open-agent', $event)"
+          :prompt="defaultReviewPrompt" :dirty="projectDirty" :review="projectReview" :retry-recognition="task.status === 'failed'"
           :preview="agentPreview?.project ? null : agentPreview" @preview="previewAgentDraft" @decide="decideAgentDraft"
           :commit-suggestion="commitPageSuggestion" @response="refresh(true)" @select-page="selectPage" />
       </template>

@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import os
@@ -14,20 +15,20 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from filelock import FileLock
 from pydantic import BaseModel, StringConstraints, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from .accounts import Accounts
+from .agent_tools import start_mcp_job
 from . import history
 from .annotation_assistant import ProposalRequest, assistant_scope, propose
 from .annotations import AnnotationMigration, AnnotationStore, AnnotationWrite, migrate_groups, score_index, validate_groups
 from .inspire import InspireJobs, configuration as inspire_configuration, saved_alignment, saved_performances
 from .omr import OmrJobs
-from .omr_assistant import available as assistant_available
-from .omr_chat import ChatRequest, Context, ReviewDecision
+from .omr_chat import ChatRequest, Context, ConversationTitle, NewConversation, ReviewDecision
 from .recordings import catalog_sources, recordings_for
 
 
@@ -119,6 +120,7 @@ class NewScore(VersionedScore):
     composer: Label = ''
     style: Label = ''
     source_id: Annotated[str, StringConstraints(max_length=80)] | None = None
+    source_revision: Revision | None = None
 
 
 class UpdatedScore(VersionedScore):
@@ -248,6 +250,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await omr.chat.close()
         omr.close()
 
 
@@ -413,97 +416,143 @@ def migrate_score_annotations(key: str, migration: AnnotationMigration, request:
     return {**result, 'skipped': [*skipped, *result['skipped']]}
 
 
-@app.post('/api/scores/{key}/annotations/assist')
-def suggest_score_annotations(key: str, proposal: ProposalRequest, request: Request):
-    owner, score = annotation_score(key, request)
-    detail = annotation_revision(score, proposal.score_revision)
-    index = score_index(detail['text'])
-    _, _, groups = annotations.fetch((owner, key, detail['revision']))
-    scope = assistant_scope(proposal, index, groups)
-
-    def stream():
-        try:
-            for event in propose(proposal, index, scope):
-                yield json.dumps(event, ensure_ascii=False) + '\n'
-        except HTTPException as error:
-            yield json.dumps({'error': str(error.detail)}, ensure_ascii=False) + '\n'
-
-    return StreamingResponse(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering': 'no'})
+class AnnotationRun(ProposalRequest):
+    thread: str
 
 
-def reader_chat_context(key, request, kern=None):
+@app.post('/api/scores/{key}/annotations/assist', status_code=202)
+async def suggest_score_annotations(key: str, proposal: AnnotationRun, request: Request):
+    def prepare():
+        owner, score = annotation_score(key, request)
+        detail = annotation_revision(score, proposal.score_revision)
+        index = score_index(detail['text'])
+        _, revision, groups = annotations.fetch((owner, key, detail['revision']))
+        scope = assistant_scope(proposal, index, groups)
+        return Context(owner, 'score', key, score.title), index, scope, revision
+
+    context, index, scope, revision = await run_in_threadpool(prepare)
+    page = f'Page {proposal.start_page}' if proposal.start_page == proposal.end_page else (
+        f'Pages {proposal.start_page}–{proposal.end_page}')
+    question = f'{page} · Generate annotations'
+    if proposal.instructions:
+        question += '\n' + proposal.instructions
+
+    async def execute(history, emit):
+        scoped = proposal.model_copy(update={'previous': [entry.content for entry in history[-4:]]})
+        async for result in propose(scoped, index, scope, emit):
+            if 'progress' in result:
+                emit('progress', message=result['progress'])
+                continue
+            message = '\n'.join([f"{len(result['groups'])} groups proposed.", *result['notes'], *result['rejected']])
+            artifact = {**result, 'id': uuid4().hex, 'score_revision': proposal.score_revision,
+                        'layer_revision': revision} if result['groups'] else None
+            return message, artifact
+        raise HTTPException(502, 'MuseAgent did not complete the annotation request.')
+
+    return omr.chat.submit(context, proposal.thread, 'annotate', question, execute)
+
+
+def local_score(key):
+    return re.fullmatch(r'local-(?:[0-9a-f]{64}|[0-9a-f-]{36})', key) is not None
+
+
+def reader_chat_context(key, request, kern=None, *, include_text=False):
     owner = accounts.owner(request)
-    workspace = 'melody' if request.query_params.get('view') == 'melody' else 'reader'
+    read_only = request.query_params.get('view') == 'melody'
+    if local_score(key):
+        return Context(owner, 'score', key, 'Local score', kern=kern, read_only=read_only,
+                       inspire_available=bool(inspire_configuration()))
+    score = find_score(key, owner)
     groups = None
-    if not re.fullmatch(r'local-(?:[0-9a-f]{64}|[0-9a-f-]{36})', key):
-        score = find_score(key, owner)
-        if request.method == 'POST' and request.url.path.endswith('/chat'):
-            detail = score.detail()
-            if kern is None:
-                kern = detail['text']
-            digest, _, saved_groups = annotations.fetch((owner, key, detail['revision']))
-            if saved_groups:
-                source = kern.removeprefix('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
-                if not source.endswith('\n'):
-                    source += '\n'
-                if kern == detail['text'] or hashlib.sha256(source.encode()).hexdigest() == digest:
-                    groups = saved_groups
-    return Context(owner, workspace + ':' + key, 0, kern, workspace=workspace,
+    revision = None
+    if include_text:
+        detail = score.detail()
+        revision = detail['revision']
+        if kern is None:
+            kern = detail['text']
+        digest, _, saved_groups = annotations.fetch((owner, key, revision))
+        if saved_groups:
+            source = kern.removeprefix('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
+            if not source.endswith('\n'):
+                source += '\n'
+            if kern == detail['text'] or hashlib.sha256(source.encode()).hexdigest() == digest:
+                groups = saved_groups
+    return Context(owner, 'score', key, score.title, kern=kern, revision=revision, read_only=read_only,
                    inspire_available=bool(inspire_configuration()), annotations=groups)
 
 
-def assistant_state(context, **settings):
-    if not assistant_available():
-        return {'available': False, **settings}
-    state = omr.chat.state(context)
-    return {'available': True, **settings, **state,
-            'messages': omr.chat.store.transcript(state['thread'], context)}
-
-
 @app.get('/api/scores/{key}/chat')
-def reader_chat_state(key: str, request: Request):
-    context = reader_chat_context(key, request)
-    return assistant_state(context, inspire_available=context.inspire_available)
+def reader_chat_state(key: str, request: Request, thread: str | None = None):
+    return omr.chat.state(reader_chat_context(key, request), thread)
 
 
 def workspace_chat_context(workspace, request):
     owner = accounts.owner(request)
     if workspace == 'library':
-        return Context(owner, 'workspace:library', 0, None, workspace='library',
-                       catalog=lambda: library_metadata(owner))
-    if workspace not in {'home', 'account', 'omr', 'reader', 'melody'}:
+        return Context(owner, 'library', title='Library conversation', catalog=lambda: library_metadata(owner))
+    if workspace not in {'general', 'home', 'account', 'omr', 'reader', 'melody'}:
         raise HTTPException(404, 'Workspace not found.')
-    return Context(owner, 'workspace:' + workspace, 0, None, workspace='general')
+    return Context(owner, 'general')
 
 
 @app.get('/api/assistant/{workspace}')
-def workspace_chat_state(workspace: str, request: Request):
-    return assistant_state(workspace_chat_context(workspace, request))
+def workspace_chat_state(workspace: str, request: Request, thread: str | None = None):
+    return omr.chat.state(workspace_chat_context(workspace, request), thread)
 
 
-@app.post('/api/assistant/{workspace}')
+@app.post('/api/assistant/{workspace}', status_code=202)
 async def workspace_chat(workspace: str, conversation: ChatRequest, request: Request):
+    if conversation.kern is not None:
+        raise HTTPException(422, 'Open the score in Reader to ask about its Kern.')
     context = await run_in_threadpool(workspace_chat_context, workspace, request)
-    if conversation.automatic or conversation.kern is not None or conversation.project_review:
-        raise HTTPException(422, 'This workspace accepts questions only.')
-    if not assistant_available():
-        raise HTTPException(503, 'The assistant has no model configured.')
-    return await omr.chat.handle(conversation, context)
+    return await omr.chat.send(context, conversation)
 
 
-@app.post('/api/scores/{key}/chat')
+@app.post('/api/scores/{key}/chat', status_code=202)
 async def reader_chat(key: str, conversation: ChatRequest, request: Request):
-    context = await run_in_threadpool(reader_chat_context, key, request, conversation.kern)
-    if not assistant_available():
-        raise HTTPException(503, 'The score assistant has no model configured.')
-    if conversation.automatic or conversation.project_review:
-        raise HTTPException(422, 'Enter a question about this score.')
-    return await omr.chat.handle(conversation, context)
+    context = await run_in_threadpool(reader_chat_context, key, request, conversation.kern, include_text=True)
+    return await omr.chat.send(context, conversation)
 
 
 @app.post('/api/scores/{key}/chat/suggestion', status_code=204)
 def reader_chat_decide(key: str, decision: ReviewDecision, request: Request):
-    omr.chat.store.clear_suggestion(reader_chat_context(key, request), decision.id)
+    omr.chat.dismiss(reader_chat_context(key, request), decision)
+    return Response(status_code=204)
+
+
+@app.get('/api/agent/threads')
+def list_agent_conversations(request: Request):
+    return omr.chat.store.list_threads(accounts.owner(request))
+
+
+@app.post('/api/agent/threads', status_code=201)
+def create_agent_conversation(conversation: NewConversation, request: Request):
+    if conversation.scope in ('general', 'library'):
+        if conversation.resource:
+            raise HTTPException(422, 'This conversation type does not take a linked resource.')
+        context = workspace_chat_context(conversation.scope, request)
+    elif conversation.scope == 'score':
+        context = reader_chat_context(conversation.resource, request)
+    else:
+        context = omr.project_context(conversation.resource, request)
+    return omr.chat.create(context, conversation.title)
+
+
+@app.patch('/api/agent/threads/{thread}')
+def rename_agent_conversation(thread: str, title: ConversationTitle, request: Request):
+    return omr.chat.store.rename(accounts.owner(request), thread, title.title)
+
+
+@app.get('/api/agent/runs/{run}/events')
+def agent_events(run: str, request: Request, after: int = 0):
+    header = request.headers.get('last-event-id', '')
+    cursor = int(header) if re.fullmatch(r'[0-9]{1,18}', header) else 0
+    return omr.chat.stream(accounts.owner(request), run, max(0, min(after, 2**63 - 1), cursor))
+
+
+@app.post('/api/agent/runs/{run}/cancel', status_code=204)
+async def cancel_agent_run(run: str, request: Request):
+    omr.chat.cancel(accounts.owner(request), run)
     return Response(status_code=204)
 
 
@@ -582,14 +631,17 @@ def create_score(score: NewScore, request: Request):
 
 def write_managed_score(key: str, score: NewScore, owner: str, performance=None):
     source = find_score(score.source_id, owner) if score.source_id else None
+    source_detail = source.detail() if source else None
+    if score.source_revision and (not source_detail or score.source_revision != source_detail['revision']):
+        raise HTTPException(409, 'The source score changed after the proposal was generated. Reopen it in Reader.')
     MANAGED.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(dir=MANAGED, prefix='.new-'))
     try:
-        labels = score.model_dump(exclude={'text', 'source_id', 'base', 'action'})
+        labels = score.model_dump(exclude={'text', 'source_id', 'source_revision', 'base', 'action'})
         labels['owner'] = owner
         labels['sources'] = source.sources if source and source.sources else declared_sources(score.text)
         (directory / 'metadata.json').write_text(json.dumps(labels, ensure_ascii=False), encoding='utf-8')
-        base = source.detail()['text'] if source else score.base
+        base = source_detail['text'] if source_detail else score.base
         (directory / 'score.krn').write_bytes(score.text.encode('utf-8'))
         with history.score_database(directory) as db:
             db.execute('BEGIN IMMEDIATE')
@@ -623,15 +675,15 @@ def attach_performance(score_directory, key, source):
 class InspireRequest(NewScore):
     revision: Revision | None = None
     model: Literal['published', 'v1'] = 'published'
+    agent_thread: str | None = None
 
 
 @app.post('/api/scores/{key}/inspire', status_code=202)
-def start_inspire(key: str, request: Request, snapshot: InspireRequest):
+async def start_inspire(key: str, request: Request, snapshot: InspireRequest):
     owner = accounts.owner(request)
-    is_local = re.fullmatch(r'local-(?:[0-9a-f]{64}|[0-9a-f-]{36})', key)
-    source = None if is_local else find_score(key, owner)
+    source = None if local_score(key) else await run_in_threadpool(find_score, key, owner)
     if source:
-        current = source.detail()
+        current = await run_in_threadpool(source.detail)
         if snapshot.revision != current['revision']:
             raise HTTPException(409, 'The score changed after it was opened. Reload it before synthesizing.')
     copy = NewScore(title=source.title if source else snapshot.title, composer=source.composer if source else snapshot.composer,
@@ -646,8 +698,32 @@ def start_inspire(key: str, request: Request, snapshot: InspireRequest):
                     return source.id
         return write_managed_score(uuid4().hex, copy, owner, (render_id, directory))['id']
 
-    return inspire.start(owner, snapshot.text, save, model=snapshot.model,
-                         labels=copy.model_dump(include={'title', 'composer', 'style'}))
+    def enqueue():
+        return inspire.start(owner, snapshot.text, save, model=snapshot.model,
+                             labels=copy.model_dump(include={'title', 'composer', 'style'}))
+
+    if not snapshot.agent_thread:
+        return await run_in_threadpool(enqueue)
+
+    async def synthesize(history, emit):
+        job = await start_mcp_job('inspire', enqueue, emit)
+        last = None
+        while True:
+            result = await asyncio.to_thread(inspire.status, job, owner)
+            if result['status'] == 'ready':
+                score_id = result['score_id']
+                return ('The INSPIRE performance is saved in My Library. '
+                        f'[Open score and choose the recording](notadance-link://score?id={score_id})'), None
+            if result['status'] == 'failed':
+                raise HTTPException(502, result['error'])
+            if result['status'] != last:
+                emit('progress', message='Rendering with INSPIRE…' if result['status'] == 'running' else 'INSPIRE queued…')
+                last = result['status']
+            await asyncio.sleep(1)
+
+    context = Context(owner, 'score', key, copy.title)
+    return omr.chat.submit(context, snapshot.agent_thread, 'synthesize', 'Synthesize with INSPIRE',
+                           synthesize, require_model=False)
 
 
 @app.get('/api/inspire/{key}')
@@ -720,6 +796,8 @@ else:
     def vhv_missing():
         raise HTTPException(503, 'Build VHV before opening the editor.')
 
+@app.get('/agent', include_in_schema=False)
+@app.get('/agent/{thread_id}', include_in_schema=False)
 @app.get('/library', include_in_schema=False)
 @app.get('/account', include_in_schema=False)
 @app.get('/settings', include_in_schema=False)

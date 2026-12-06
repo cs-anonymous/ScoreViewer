@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
 from .omr_assistant import AssistantRequest, ChatText, available, proofread
-from .omr_chat import Context, ReviewRange
+from .omr_chat import ReviewRange
 
 
 LOG = logging.getLogger(__name__)
@@ -56,7 +56,9 @@ class ProjectReviews:
                 job TEXT PRIMARY KEY REFERENCES jobs(id),
                 id TEXT NOT NULL,
                 prompt TEXT NOT NULL,
-                status TEXT NOT NULL
+                status TEXT NOT NULL,
+                thread TEXT REFERENCES agent_threads(id),
+                agent_run TEXT REFERENCES agent_runs(id)
             );
             CREATE TABLE IF NOT EXISTS project_review_pages (
                 job TEXT NOT NULL REFERENCES project_reviews(job) ON DELETE CASCADE,
@@ -69,15 +71,27 @@ class ProjectReviews:
                 PRIMARY KEY (job, number)
             );
         """)
+        db.execute('BEGIN IMMEDIATE')
+        columns = {column['name'] for column in db.execute('PRAGMA table_info(project_reviews)')}
+        if 'thread' not in columns:
+            db.execute('ALTER TABLE project_reviews ADD COLUMN thread TEXT REFERENCES agent_threads(id)')
+        if 'agent_run' not in columns:
+            db.execute('ALTER TABLE project_reviews ADD COLUMN agent_run TEXT REFERENCES agent_runs(id)')
         self.narrow_existing_reviews(db)
 
     def narrow_existing_reviews(self, db):
         """Honor existing range instructions without discarding completed proposals."""
-        db.execute('BEGIN IMMEDIATE')
         runs = db.execute("""
-            SELECT r.job, r.prompt, j.owner FROM project_reviews r JOIN jobs j ON j.id=r.job WHERE j.owner IS NOT NULL
+            SELECT r.job, r.prompt, r.thread, j.owner
+            FROM project_reviews r JOIN jobs j ON j.id=r.job WHERE j.owner IS NOT NULL
         """).fetchall()
         for run in runs:
+            if not run['thread']:
+                thread = self.jobs.chat.store.scoped_thread(db, run['owner'], 'omr', run['job'], 'OMR conversation')
+                db.execute('UPDATE project_reviews SET thread=? WHERE job=?', (thread['id'], run['job']))
+                if not db.execute("SELECT 1 FROM agent_messages WHERE thread=? AND role='user' AND text=?",
+                                  (thread['id'], run['prompt'])).fetchone():
+                    self.jobs.chat.store.add_message(db, thread['id'], 'user', run['prompt'])
             ranges = requested_ranges(run['prompt'])
             if len(ranges) != 1:
                 continue
@@ -96,10 +110,18 @@ class ProjectReviews:
             if all(page['status'] in {'changed', 'unchanged'} for page in selected):
                 db.execute("UPDATE project_reviews SET status='ready' WHERE job=?", (run['job'],))
             self.record_activity(db, run['job'], run['owner'], f'已将待校订范围限制为第 {start}–{end} 页。')
+        store = self.jobs.chat.store
+        for row in db.execute("SELECT job,thread,agent_run,status FROM project_reviews WHERE thread IS NOT NULL"):
+            if not row['agent_run'] and row['status'] in ACTIVE:
+                run_id = uuid4().hex
+                store.begin_run(db, run_id, row['thread'], 'review', 0)
+                db.execute('UPDATE project_reviews SET agent_run=? WHERE job=?', (run_id, row['job']))
+            elif row['status'] not in ACTIVE and row['agent_run']:
+                store.complete(db, row['agent_run'], row['thread'])
 
     @staticmethod
     def summary(db, key):
-        run = db.execute('SELECT status, prompt FROM project_reviews WHERE job = ?', (key,)).fetchone()
+        run = db.execute('SELECT id, status, prompt, thread, agent_run FROM project_reviews WHERE job = ?', (key,)).fetchone()
         if not run:
             return None
         pages = db.execute("""
@@ -122,13 +144,23 @@ class ProjectReviews:
 
     def record_activity(self, db, key, owner, message, number=None):
         store = self.jobs.chat.store
-        thread = store.ensure_project_thread(db, Context(owner, key, number or 1, None))
-        store.record_project_activity(db, thread, message, number)
+        run = self.summary(db, key)
+        if run and run['thread']:
+            thread_id = store.thread(db, owner, run['thread'], 'omr', key)['id']
+        else:
+            thread_id = store.scoped_thread(db, owner, 'omr', key, 'OMR conversation')['id']
+        text = f'Page {number} · {message}' if number is not None else message
+        store.add_message(db, thread_id, 'assistant', text, page=number, activity=True)
+        if run and run['agent_run']:
+            store.append_event(db, run['agent_run'], 'review', message=text, page=number)
 
-    def start(self, key, owner, prompt, page_range=None):
+    def start(self, key, owner, prompt, page_range=None, *, thread=None):
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
             self.jobs.find_job(db, key, owner)
+            store = self.jobs.chat.store
+            if thread:
+                store.thread(db, owner, thread, 'omr', key)
             pages = self.score_pages(db, key)
             if not pages:
                 raise HTTPException(409, 'Wait until the project pages are available.')
@@ -137,14 +169,18 @@ class ProjectReviews:
             existing = self.summary(db, key)
             if existing:
                 numbers = [page['number'] for page in existing['pages']]
-                if existing['prompt'] == prompt and numbers == list(range(start, end + 1)):
+                if existing['thread'] == thread and existing['prompt'] == prompt and numbers == list(range(start, end + 1)):
                     return existing
                 raise HTTPException(409, 'Apply or discard the existing project review first.')
             if not available():
                 raise HTTPException(503, 'The OMR assistant has no vision model configured.')
             if len(pages) != end - start + 1 or any(page['status'] != 'ready' for page in pages):
                 raise HTTPException(409, 'Each page in the selected range needs a recognition result or a saved correction.')
-            db.execute("INSERT INTO project_reviews VALUES (?,?,?,'queued')", (key, uuid4().hex, prompt))
+            thread = thread or store.scoped_thread(db, owner, 'omr', key, 'OMR conversation')['id']
+            run_id = uuid4().hex
+            store.begin_run(db, run_id, thread, 'review', 0, prompt)
+            db.execute("INSERT INTO project_reviews (job,id,prompt,status,thread,agent_run) VALUES (?,?,?,'queued',?,?)",
+                       (key, uuid4().hex, prompt, thread, run_id))
             db.executemany('INSERT INTO project_review_pages (job,number,revision) VALUES (?,?,?)', (
                 (key, page['number'], self.page_details(page)['revision']) for page in pages
             ))
@@ -162,11 +198,15 @@ class ProjectReviews:
                 raise HTTPException(409, 'There is no paused project review to resume.')
             if not available():
                 raise HTTPException(503, 'The OMR assistant has no vision model configured.')
+            store = self.jobs.chat.store
+            thread = run['thread'] or store.scoped_thread(db, owner, 'omr', key, 'OMR conversation')['id']
+            resumed = uuid4().hex
+            store.begin_run(db, resumed, thread, 'review', 0)
             db.executemany("""
                 UPDATE project_review_pages SET revision=?, status='queued', message=NULL
                 WHERE job=? AND number=? AND status='failed'
             """, ((self.page_details(page)['revision'], key, page['number']) for page in self.score_pages(db, key)))
-            db.execute("UPDATE project_reviews SET status='queued' WHERE job=?", (key,))
+            db.execute("UPDATE project_reviews SET status='queued', thread=?, agent_run=? WHERE job=?", (thread, resumed, key))
             self.record_activity(db, key, owner, '已恢复校订，继续处理剩余页面。')
         self.jobs.wake.set()
 
@@ -174,8 +214,11 @@ class ProjectReviews:
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
             self.jobs.find_job(db, key, owner)
-            if db.execute('DELETE FROM project_reviews WHERE job=?', (key,)).rowcount:
+            run = self.summary(db, key)
+            if run:
                 self.record_activity(db, key, owner, '已撤回本轮项目校订。')
+                self.jobs.chat.store.complete(db, run['agent_run'], run['thread'])
+                db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
 
     def apply(self, key, owner):
         with self.jobs.database() as db:
@@ -203,18 +246,19 @@ class ProjectReviews:
                     changed += 1
                 db.execute('UPDATE pages SET proofreading_note=? WHERE job=? AND number=?',
                            (result['message'], key, result['number']))
-            db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
             self.jobs.record_history(db, key, 'apply_project')
             outcome = f'已应用 {changed} 页的改动，保存了 {len(results)} 页的校订说明。'
             if run['status'] == 'failed':
                 outcome += '本轮校订已结束。'
             self.record_activity(db, key, owner, outcome)
+            db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
 
     def process_next(self):
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
             entry = db.execute("""
-                SELECT p.rowid AS work_id, p.job, p.number, p.revision, p.status, r.prompt, r.id AS run_id, j.owner
+                SELECT p.rowid AS work_id, p.job, p.number, p.revision, p.status, r.prompt,
+                    r.id AS run_id, r.thread, r.agent_run, j.owner
                 FROM project_review_pages p JOIN project_reviews r ON r.job=p.job
                 JOIN jobs j ON j.id=p.job
                 WHERE r.status IN ('queued','running') AND p.status IN ('queued','running')
@@ -274,4 +318,9 @@ class ProjectReviews:
                     else:
                         outcome = f'{progress}。{statuses.count("changed")} 页有改动，可应用到整个项目。'
                     self.record_activity(db, entry['job'], entry['owner'], outcome)
+                    failure = db.execute("""
+                        SELECT number,message FROM project_review_pages WHERE job=? AND status='failed' ORDER BY number
+                    """, (entry['job'],)).fetchone()
+                    error = f"Page {failure['number']} · {failure['message']}" if failure else None
+                    self.jobs.chat.store.complete(db, entry['agent_run'], entry['thread'], error=error)
         return True

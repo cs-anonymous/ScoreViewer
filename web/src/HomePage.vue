@@ -1,5 +1,5 @@
 <script setup>
-import { AudioLines, ArrowDown, ArrowRight, Brain, LibraryBig, Music2, Piano, ScanLine, SquarePen } from '@lucide/vue'
+import { AudioLines, ArrowDown, ArrowRight, Brain, LibraryBig, MessageCircle, Music2, Piano, ScanLine, SquarePen } from '@lucide/vue'
 import BrandLink from './BrandLink.vue'
 import SignInForm from './SignInForm.vue'
 
@@ -8,8 +8,9 @@ defineProps({
   changeSession: { type: Function, required: true },
   checking: Boolean,
   sessionProblem: String,
+  assistantOpen: Boolean,
 })
-defineEmits(['enter', 'home'])
+defineEmits(['enter', 'home', 'assistant'])
 
 const features = [
   { icon: LibraryBig, title: 'A Humdrum **kern library', text: 'Organize scores by style, composer, and tags. Store notation, expression markings, and page layout in an editable source. Faithful MusicXML reconstruction is a design goal.' },
@@ -35,7 +36,11 @@ const planned = [
         <a href="#features">Features</a>
         <a href="#roadmap">Roadmap</a>
       </nav>
-      <a v-if="user" class="home-entry" href="/reader" @click.prevent="$emit('enter')">Open workspace <ArrowRight :size="17" /></a>
+      <div v-if="user" class="home-workspace-actions">
+        <button type="button" class="icon-button" aria-label="MuseAgent" title="MuseAgent" :aria-pressed="assistantOpen"
+          @click="$emit('assistant')"><MessageCircle :size="18" /></button>
+        <a class="home-entry" href="/reader" @click.prevent="$emit('enter')">Open workspace <ArrowRight :size="17" /></a>
+      </div>
       <a v-else class="home-entry" href="#access">Sign in <ArrowRight :size="17" /></a>
     </header>
 
@@ -106,6 +111,7 @@ const planned = [
 </template>
 
 <style scoped>
+.home-workspace-actions { display: flex; align-items: center; gap: .35rem; }
 .home-page {
   --ink: #1d1917;
   --soft: #625852;

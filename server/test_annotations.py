@@ -1,5 +1,6 @@
 import json
 import tempfile
+import asyncio
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -93,8 +94,11 @@ class AnnotationTests(unittest.TestCase):
     def test_requests_process_each_page_with_read_only_neighboring_context(self):
         request = ProposalRequest(score_revision='a' * 64, tasks=['identify_chords'], start_page=1, end_page=2)
         scope = assistant_scope(request, self.index, [])
-        with patch('server.annotation_assistant.request_reply', return_value=ProposalReply(annotations=[])) as model:
-            events = list(propose(request, self.index, scope))
+        with patch('server.annotation_assistant.run_agent', return_value=ProposalReply(annotations=[])) as model:
+            async def collect():
+                return [event async for event in propose(request, self.index, scope)]
+
+            events = asyncio.run(collect())
         self.assertEqual([event['progress'] for event in events[:-1]], ['Page 1 of 2', 'Page 2 of 2'])
         for page, call in enumerate(model.call_args_list, 1):
             data = json.loads(call.args[1])

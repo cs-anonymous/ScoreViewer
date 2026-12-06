@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   BookOpen, CodeXml, FileMusic, FilePlus, LibraryBig,
-  AudioLines, Columns2, History, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, SquarePen, Tag, UserRound, X,
+  AudioLines, Columns2, History, Maximize, MessageCircle, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, SquarePen, Tag, UserRound, X,
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
@@ -10,6 +10,7 @@ import PlaybackControls from './PlaybackControls.vue'
 import ReaderAnnotations from './ReaderAnnotations.vue'
 import AccountPage from './AccountPage.vue'
 import AssistantChat from './AssistantChat.vue'
+import AgentPage from './AgentPage.vue'
 import VersionHistory from './VersionHistory.vue'
 import { kernChanges, sourceHash } from './kernReview.js'
 import BrandLink from './BrandLink.vue'
@@ -35,6 +36,14 @@ const annotationEditor = ref(null)
 const annotationsOpen = ref(false)
 const annotationComposer = ref(null)
 const annotationChatOpen = ref(false)
+const assistantDock = ref(null)
+const homeAssistantDock = ref(null)
+const scoreAssistant = ref(null)
+const assistantOpen = ref(false)
+const assistantExpanded = ref(false)
+const assistantThread = ref(null)
+const scoreAgentState = ref(null)
+const assistantPage = ref(1)
 const versionHistory = ref(null)
 const workspace = ref(null)
 const omr = ref(null)
@@ -128,13 +137,24 @@ const omrRoute = computed(() => route.value === '/omr' || route.value.startsWith
 const omrTask = computed(() => route.value.split('/')[2] || null)
 const melodyRoute = computed(() => route.value === '/melody' || route.value.startsWith('/melody/'))
 const accountRoute = computed(() => route.value === '/account')
+const agentRoute = computed(() => route.value === '/agent' || route.value.startsWith('/agent/'))
+const agentThreadId = computed(() => route.value.split('/')[2])
+const scoreAssistantResource = computed(() => current.value &&
+  (current.value.id || 'local-' + (current.value.fingerprint || current.value.key)))
+const scoreAgentThread = computed(() => assistantThread.value?.scope === 'score' &&
+  assistantThread.value.resource === scoreAssistantResource.value ? assistantThread.value.id : undefined)
+const omrAgentThread = computed(() => assistantThread.value?.scope === 'omr' &&
+  assistantThread.value.resource === omrTask.value ? assistantThread.value.id : undefined)
+const workspaceAgentThread = computed(() => assistantThread.value &&
+  (route.value === '/library' ? assistantThread.value.scope === 'library' : assistantThread.value.scope === 'general') ?
+  assistantThread.value.id : undefined)
 const reader = computed(() => route.value === '/reader' || melodyRoute.value)
 const scoreAssistantMode = computed(() => melodyRoute.value ? 'melody' : 'reader')
 const generalAssistantMode = computed(() => reader.value ? scoreAssistantMode.value :
   route.value === '/library' ? 'library' : accountRoute.value ? 'account' : omrRoute.value ? 'omr' : 'home')
 const scoreAssistantEndpoint = computed(() => {
   if (!current.value) return null
-  return '/api/scores/' + encodeURIComponent(current.value.id || 'local-' + (current.value.fingerprint || current.value.key)) +
+  return '/api/scores/' + encodeURIComponent(scoreAssistantResource.value) +
     '/chat' + (melodyRoute.value ? '?view=melody' : '')
 })
 const scoreHistoryEndpoint = computed(() => current.value?.writable ?
@@ -370,6 +390,52 @@ function navigate(path, leavingChecked = false) {
   setRoute()
 }
 
+function toggleAssistant(open = !assistantOpen.value) {
+  assistantOpen.value = open
+  if (!open) {
+    assistantExpanded.value = false
+    annotationChatOpen.value = false
+  }
+}
+
+function selectAgentThread(id, replace = false) {
+  if (replace) {
+    history.replaceState(null, '', '/agent/' + encodeURIComponent(id))
+    setRoute()
+  } else navigate('/agent/' + encodeURIComponent(id))
+}
+
+async function openAgentWorkspace(thread, requestedPage) {
+  assistantThread.value = thread
+  assistantPage.value = requestedPage || 1
+  assistantExpanded.value = false
+  toggleAssistant(true)
+  if (thread.scope === 'library') navigate('/library')
+  if (thread.scope === 'omr') navigate('/omr/' + encodeURIComponent(thread.resource))
+  if (thread.scope === 'score') {
+    navigate('/reader')
+    if (thread.resource.startsWith('local-')) {
+      const tab = tabs.value.find(item => 'local-' + (item.fingerprint || item.key) === thread.resource)
+      if (tab) activate(tab)
+      else feedback.value = 'Open the local score file in Reader to continue its conversation.'
+    } else await openOmrScore(thread.resource)
+  }
+}
+
+function handleScoreAgentState(state) {
+  if (state.resource === scoreAssistantResource.value) scoreAgentState.value = state
+}
+
+function trackAnnotationRun(run) {
+  scoreAssistant.value?.track(run)
+  void scoreAssistant.value?.readState()
+}
+
+watch(scoreAssistantResource, () => {
+  scoreAgentState.value = null
+  annotationChatOpen.value = false
+})
+
 function goHome() {
   navigate('/')
   if (route.value !== '/') return
@@ -472,7 +538,7 @@ async function api(endpoint, options, useConflictDetail = false) {
   throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'Score library request failed.')
 }
 
-async function generatePerformance(signature, model = 'published') {
+async function generatePerformance(signature, model = 'published', agentThread) {
   syncText()
   const tab = current.value
   if (!tab || tab.agentPreview || synthesis.value || busy.value) return
@@ -496,8 +562,9 @@ async function generatePerformance(signature, model = 'published') {
   synthesis.value = { key: tab.key, status: `Queuing ${label} performance…` }
   try {
     const job = await api('/scores/' + encodeURIComponent(source) + '/inspire', request('POST', {
-      title: tab.title, composer: tab.composer || '', style: tab.style || '', text: snapshot, revision: tab.revision, model,
+      title: tab.title, composer: tab.composer || '', style: tab.style || '', text: snapshot, revision: tab.revision, model, agent_thread: agentThread,
     }), true)
+    if (agentThread) return job.run
     let result
     do {
       await new Promise(resolve => setTimeout(resolve, 1500))
@@ -580,6 +647,9 @@ async function signOut() {
   problem.value = ''
   feedback.value = ''
   focus.value = false
+  assistantThread.value = null
+  scoreAgentState.value = null
+  toggleAssistant(false)
   navigate('/', true)
 }
 
@@ -659,7 +729,8 @@ async function commitScoreSuggestion(review) {
     const change = { text: bridge().getText(), base: review.base, action: 'apply' }
     const endpoint = copy ? '/scores' : '/scores/' + encodeURIComponent(tab.id)
     const data = copy
-      ? { ...change, title: tab.title, composer: tab.composer || '', style: tab.style || '', source_id: tab.id }
+      ? { ...change, title: tab.title, composer: tab.composer || '', style: tab.style || '',
+        source_id: tab.id, source_revision: tab.id ? review.revision : undefined }
       : { ...change, revision: tab.revision }
     const stored = await api(endpoint, request(copy ? 'POST' : 'PUT', data))
     if (current.value !== tab) return
@@ -1138,20 +1209,28 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <HomePage v-if="!account || route === '/'" :user="account" :change-session="homeSession" :checking="sessionLoading"
-    :session-problem="homeSessionProblem" @enter="navigate('/reader')" @home="goHome" />
-  <AssistantChat v-if="!account || route === '/'" key="home" mode="general"
-    :endpoint="account ? '/api/assistant/home' : undefined" :guidance="account ? undefined : 'Sign in to use MuseAgent.'" />
+  <div v-if="!account || route === '/'" class="home-workspace" :class="{ 'assistant-layout': account && assistantOpen, 'assistant-expanded': account && assistantExpanded }">
+  <HomePage :user="account" :change-session="homeSession" :checking="sessionLoading"
+    :session-problem="homeSessionProblem" :assistant-open="assistantOpen" @enter="navigate('/reader')" @home="goHome"
+    @assistant="toggleAssistant()" />
+    <div v-if="account" v-show="assistantOpen" ref="homeAssistantDock" class="assistant-dock"></div>
+    <AssistantChat v-if="account" key="home" mode="general" endpoint="/api/assistant/general"
+      :dock="homeAssistantDock" :open="assistantOpen" :expanded="assistantExpanded"
+      @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded" @open-agent="selectAgentThread" />
+  </div>
 
-  <div v-if="account" v-show="route !== '/'" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader }">
+  <div v-if="account" v-show="route !== '/'" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader, 'agent-app': agentRoute }">
     <header class="site-header app-header">
       <BrandLink @click.exact.prevent="goHome" />
       <nav aria-label="Main navigation">
         <a href="/reader" :aria-current="reader ? 'page' : undefined" @click.prevent="navigate('/reader')"><BookOpen :size="17" /> Reader</a>
         <a href="/library" :aria-current="route === '/library' ? 'page' : undefined" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Library</a>
+        <a href="/agent" :aria-current="agentRoute ? 'page' : undefined" @click.prevent="navigate('/agent')"><MessageCircle :size="17" /> Agent</a>
         <a href="/omr" :aria-current="omrRoute ? 'page' : undefined" @click.prevent="navigate('/omr')"><ScanLine :size="17" /> OMR</a>
       </nav>
       <div class="top-actions">
+        <button v-if="!agentRoute" type="button" class="icon-button" aria-label="MuseAgent" title="MuseAgent"
+          :aria-pressed="assistantOpen" @click="toggleAssistant()"><MessageCircle :size="18" /></button>
         <button v-if="reader" type="button" class="icon-button view-toggle" :aria-pressed="melodyRoute"
           :aria-label="melodyRoute ? 'Show score notation' : 'Show Melody'" :title="melodyRoute ? 'Show score notation' : 'Show Melody'" @click="toggleMelody">
           <BookOpen v-if="melodyRoute" :size="18" /><AudioLines v-else :size="18" /><span>{{ melodyRoute ? 'Score' : 'Melody' }}</span>
@@ -1190,6 +1269,11 @@ onBeforeUnmount(() => {
       <button type="button" class="icon-button" title="Dismiss message" aria-label="Dismiss message" @click="problem = ''; feedback = ''"><X :size="17" /></button>
     </div>
 
+    <div class="workspace-grid" :class="{ 'assistant-layout': !agentRoute && assistantOpen, 'assistant-expanded': !agentRoute && assistantExpanded }">
+    <div class="workspace-content">
+    <AgentPage v-if="agentRoute" :thread-id="agentThreadId" :scores="scores"
+      @select="selectAgentThread" @workspace="openAgentWorkspace" @open-score="openOmrScore" />
+
     <AccountPage v-if="accountRoute" :user="account" :page-settings="pageSettings" :global-settings="globalSettings" :font-info="fontInfo"
       :save-profile="saveProfile" :save-settings="saveSettings"
       :upload-sound-font="uploadSoundFont" :remove-sound-font="removeSoundFont" :sign-out="signOut" />
@@ -1198,13 +1282,18 @@ onBeforeUnmount(() => {
       :settings="pageSettings.library" @open="openScore" @import="filePicker.click()" />
 
     <OmrPage v-if="omrRoute" ref="omr" :task-id="omrTask" :sound-font="soundFont"
-      :settings="pageSettings.omr" :rate="rate" @rate="rate = $event" @navigate="navigate" @open-score="openOmrScore" />
+      :settings="pageSettings.omr" :rate="rate" :assistant-dock="assistantDock" :assistant-open="assistantOpen"
+      :assistant-expanded="assistantExpanded" :assistant-thread="omrAgentThread" :initial-page="assistantPage"
+      @assistant-toggle="toggleAssistant" @assistant-expand="assistantExpanded = !assistantExpanded"
+      @open-agent="selectAgentThread"
+      @rate="rate = $event" @navigate="navigate" @open-score="openOmrScore" />
 
-    <AssistantChat v-if="route !== '/' && !(omrRoute && omrTask) && !(reader && current)"
+    <AssistantChat v-if="route !== '/' && !agentRoute && !(omrRoute && omrTask) && !(reader && current)"
       :key="generalAssistantMode" :mode="generalAssistantMode === 'library' ? 'library' : 'general'"
-      :endpoint="'/api/assistant/' + generalAssistantMode"
+      :endpoint="'/api/assistant/' + generalAssistantMode" :selected-thread="workspaceAgentThread" :dock="assistantDock"
+      :open="assistantOpen" :expanded="assistantExpanded" @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded"
       :guidance="generalAssistantMode === 'library' ? 'Search the scores and metadata in your library.' : undefined"
-      @open-score="openScore" />
+      @open-score="openScore" @open-agent="selectAgentThread" />
 
     <main v-show="reader" class="reader">
       <div v-if="current && ((!melodyRoute && renderProblem) || audio.state.error)" class="notice warning" role="alert">
@@ -1216,7 +1305,9 @@ onBeforeUnmount(() => {
         <ReaderAnnotations v-if="current && !melodyRoute" :key="current.key" ref="annotationEditor"
           :score="current" :viewer="ready ? bridge() : null" :rendered="rendered" :current-page="page"
           :open="annotationsPane" :composer="annotationComposer"
-          :blocked="current.dirty || Boolean(current.agentPreview)" @inspect-group="openAnnotations" />
+          :blocked="current.dirty || Boolean(current.agentPreview)" :agent-state="scoreAgentState"
+          @agent-run="trackAnnotationRun" @agent-refresh="scoreAssistant?.readState()"
+          @agent-stop="scoreAssistant?.stop()" @inspect-group="openAnnotations" />
         <iframe ref="editor" class="reader-engine" :class="{ 'reader-engine-background': melodyRoute }"
           src="/vhv/?scoreviewer=1&workspace=reader" title="Humdrum score editor" allow="autoplay" :aria-hidden="!current || melodyRoute" :tabindex="melodyRoute ? -1 : undefined" />
         <div v-if="melodyRoute && current" class="melody-workspace">
@@ -1248,15 +1339,18 @@ onBeforeUnmount(() => {
           @toggle="togglePlayback" @recordings="openRecordings" @rate="rate = $event" @seek="movePosition($event, true)">
           <button v-if="focus" class="icon-button" type="button" title="Exit fullscreen" aria-label="Exit fullscreen" @click="toggleFullscreen"><Minimize :size="18" /></button>
         </PlaybackControls>
-        <AssistantChat v-if="reader && current" :key="current.key + ':' + scoreAssistantMode"
+        <AssistantChat v-if="reader && current" ref="scoreAssistant" :key="scoreAssistantResource"
           :mode="scoreAssistantMode" :endpoint="scoreAssistantEndpoint" :guidance="current.title"
-          :text="current.text" :ready="ready" :busy="busy || Boolean(synthesis)"
-          :preview="melodyRoute ? null : current.agentPreview" :render-performance="generatePerformance" :commit-suggestion="commitScoreSuggestion"
+          :text="current.text" :revision="current.revision" :ready="ready" :busy="busy || Boolean(synthesis)"
+          :dock="assistantDock" :open="assistantOpen" :expanded="assistantExpanded" :selected-thread="scoreAgentThread"
+          :resource-title="current.title"
+          :preview="melodyRoute ? null : current.agentPreview" :commit-suggestion="commitScoreSuggestion"
+          :render-performance="(signature, thread) => generatePerformance(signature, 'published', thread)"
+          @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded" @thread="handleScoreAgentState"
+          @open-agent="selectAgentThread"
           :synthesis-status="synthesis?.key === current.key ? synthesis.status : undefined"
           :custom-composer="!melodyRoute && annotationChatOpen"
-          :extra-messages="!melodyRoute ? current.annotationConversation : undefined"
-          :extra-progress="!melodyRoute ? annotationEditor?.progress : undefined"
-          @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference">
+          @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" @open-score="openOmrScore">
           <template v-if="!melodyRoute" #actions>
             <button type="button" class="secondary" :disabled="busy || !rendered || Boolean(current.agentPreview)" @click="openAnnotationChat">Generate annotations</button>
           </template>
@@ -1270,6 +1364,10 @@ onBeforeUnmount(() => {
         </AssistantChat>
       </div>
     </main>
+
+    </div>
+    <div v-show="!agentRoute && assistantOpen" ref="assistantDock" class="assistant-dock"></div>
+    </div>
 
     <VersionHistory v-if="route === '/reader' && current" ref="versionHistory" :key="current.key"
       :endpoint="scoreHistoryEndpoint" :title="current.title" :restore="restoreScoreVersion"

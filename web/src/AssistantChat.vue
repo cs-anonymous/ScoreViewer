@@ -1,116 +1,188 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
-import { MessageCircle, Send, X } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { ArrowUpRight, Maximize, Minimize, Plus, Send, X } from '@lucide/vue'
+import { agentApi } from './agentApi.js'
 
 const props = defineProps({
   endpoint: String, pageNumber: Number, totalPages: Number, prompt: { type: String, default: '' },
-  text: String, ready: Boolean, dirty: Boolean, busy: Boolean, preview: Object, review: Object,
-  mode: { type: String, default: 'omr' }, label: { type: String, default: 'MuseAgent' },
-  guidance: String, renderPerformance: Function, synthesisStatus: String, commitSuggestion: Function,
-  customComposer: Boolean, extraMessages: Array, extraProgress: String,
+  text: String, revision: String, ready: Boolean, dirty: Boolean, busy: Boolean, preview: Object, review: Object,
+  mode: { type: String, default: 'omr' }, guidance: String,
+  renderPerformance: Function, synthesisStatus: String, commitSuggestion: Function,
+  customComposer: Boolean, dock: Object, open: Boolean, expanded: Boolean, standalone: Boolean, retryRecognition: Boolean,
+  selectedThread: String, resourceTitle: String,
 })
-const emit = defineEmits(['preview', 'decide', 'response', 'select-page', 'locate', 'open-score'])
-const visible = ref(false)
-const input = ref(props.prompt)
+const emit = defineEmits([
+  'preview', 'decide', 'response', 'select-page', 'locate', 'open-score', 'thread', 'toggle', 'expand', 'open-agent',
+])
+const input = ref('')
+const operation = ref('ask')
 const scope = ref('project')
 const fromPage = ref(1)
 const throughPage = ref(props.totalPages)
 const state = ref(null)
-const sending = ref(false)
+const run = ref('')
+const delta = ref('')
+const activity = ref([])
 const deciding = ref(false)
+const submitting = ref(false)
 const synthesizing = ref(false)
 const problem = ref('')
 const transcript = ref(null)
-const messages = computed(() => {
-  const chat = state.value?.messages ?? []
-  if (!props.extraMessages?.length) return chat
-  return [...chat, ...props.extraMessages].sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0))
-})
-watch([messages, () => props.extraProgress], async () => {
-  await nextTick()
-  if (transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight
-}, { deep: true })
-const stale = computed(() => state.value?.suggestion && !props.preview && state.value.suggestion.base !== props.text)
-const projectScope = computed(() => props.mode === 'omr' && scope.value !== 'page')
-const usesKern = computed(() => ['omr', 'reader', 'melody'].includes(props.mode))
-const validRange = computed(() => scope.value !== 'range' || (
+const selected = ref(props.selectedThread || '')
+const visible = computed(() => props.standalone || props.open)
+const activeReview = computed(() => state.value?.project_review)
+const pending = computed(() => submitting.value || Boolean(run.value))
+const canStop = computed(() => run.value && !['review', 'synthesize', 'transcoda'].includes(state.value?.run?.operation))
+const canChangeThread = computed(() => !(props.busy || deciding.value || submitting.value))
+const stale = computed(() => props.ready && state.value?.suggestion && !props.preview &&
+  (state.value.suggestion.base !== props.text || (state.value.suggestion.revision && state.value.suggestion.revision !== props.revision)))
+const projectScope = computed(() => operation.value === 'review' && scope.value !== 'page')
+const validRange = computed(() => !projectScope.value || scope.value !== 'range' || (
   Number.isInteger(fromPage.value) && Number.isInteger(throughPage.value) &&
   fromPage.value >= 1 && fromPage.value <= throughPage.value && throughPage.value <= props.totalPages
 ))
-const canSend = computed(() => Boolean(input.value.trim() && state.value?.thread && !sending.value && !props.busy &&
-  validRange.value && (projectScope.value ? !props.dirty && !props.review : !usesKern.value || props.ready)))
+const requiresScore = computed(() => ['omr', 'reader', 'melody'].includes(props.mode))
+const canSend = computed(() => Boolean(input.value.trim() && state.value?.id && state.value?.available && !pending.value &&
+  !props.busy && validRange.value && (projectScope.value ?
+    !props.dirty && !(props.review || activeReview.value) : !requiresScore.value || props.ready)))
+
+let source
+let stateRequest
+let reviewTimer
+
+function closeEvents() {
+  source?.close()
+  source = undefined
+}
+
+function maybePreview() {
+  const suggestion = state.value?.suggestion
+  if (!props.standalone && props.mode !== 'melody' && visible.value && props.ready && suggestion && !stale.value &&
+      !props.preview && suggestion.base === props.text) emit('preview', suggestion)
+}
 
 async function readState() {
-  const endpoint = props.endpoint
-  if (!endpoint) return
+  if (!props.endpoint || !visible.value) return
+  stateRequest?.abort()
+  const request = new AbortController()
+  stateRequest = request
+  const url = new URL(props.endpoint, location.origin)
+  if (selected.value) url.searchParams.set('thread', selected.value)
   try {
-    const response = await fetch(endpoint)
-    if (!response.ok) throw new Error(`Could not open the OMR conversation (HTTP ${response.status}).`)
-    const result = await response.json()
-    if (endpoint !== props.endpoint) return
+    const result = await agentApi(url, { signal: request.signal })
+    if (request.signal.aborted) return
     state.value = result
-    if (props.ready && result.suggestion && result.suggestion.base === props.text && props.preview?.id !== result.suggestion.id) {
-      emit('preview', result.suggestion)
+    selected.value = result.id
+    emit('thread', result)
+    if (result.run?.state === 'running') track(result.run.id)
+    else if (result.run?.id !== run.value || !source) {
+      run.value = ''
+      if (result.run?.error) problem.value = result.run.error
     }
-    await nextTick()
-    if (transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight
+    maybePreview()
+    clearTimeout(reviewTimer)
+    if (['queued', 'running'].includes(result.project_review?.status)) reviewTimer = setTimeout(readState, 1200)
   } catch (error) {
-    if (endpoint === props.endpoint) problem.value = error.message
+    if (!request.signal.aborted) problem.value = error.message
+  }
+}
+
+function track(id) {
+  if (!visible.value || (run.value === id && source)) return
+  closeEvents()
+  problem.value = ''
+  run.value = id
+  delta.value = ''
+  activity.value = []
+  const stream = new EventSource('/api/agent/runs/' + encodeURIComponent(id) + '/events')
+  source = stream
+  stream.onmessage = async ({ data }) => {
+    if (source !== stream) return
+    const event = JSON.parse(data)
+    if (event.type === 'text') delta.value += event.text
+    if (event.type === 'progress' || event.type === 'tool') {
+      const label = event.label || event.message
+      const entry = { label, status: event.status || '' }
+      const previous = activity.value.findLastIndex(item => item.label === label && item.status === 'running')
+      if (previous >= 0 && entry.status === 'completed') activity.value.splice(previous, 1, entry)
+      else activity.value.push(entry)
+    }
+    if (event.type === 'review') {
+      emit('response')
+      void readState()
+    }
+    if (event.type === 'error') problem.value = event.message
+    if (event.type === 'done') {
+      closeEvents()
+      run.value = ''
+      delta.value = ''
+      await readState()
+      emit('response')
+    }
+  }
+  stream.onerror = () => {
+    if (source === stream && stream.readyState === EventSource.CLOSED) {
+      closeEvents()
+      void readState()
+    }
   }
 }
 
 async function send() {
-  const question = input.value.trim()
   if (!canSend.value) return
+  const question = input.value.trim()
   const endpoint = props.endpoint
-  const project = projectScope.value
-  const pageRange = scope.value === 'range' ? { start_page: fromPage.value, end_page: throughPage.value } : undefined
-  sending.value = true
+  const thread = state.value.id
+  submitting.value = true
   problem.value = ''
   input.value = ''
+  const action = operation.value === 'review' && scope.value === 'page' ? 'edit' : operation.value
   try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kern: usesKern.value && !project ? props.text : null, project_review: project, page_range: pageRange,
-        event: { type: 'threads.add_user_message', params: { thread_id: state.value.thread, input: {
-          content: [{ type: 'input_text', text: question }], attachments: [], inference_options: {},
-        } } },
-      }),
-    })
-    if (!response.ok) {
-      const result = await response.json().catch(() => null)
-      throw new Error(typeof result?.detail === 'string' ? result.detail : `Request failed (HTTP ${response.status}).`)
+    const result = await agentApi(endpoint, { method: 'POST', data: {
+      thread, question, operation: action,
+      kern: requiresScore.value && !projectScope.value ? props.text : undefined,
+      revision: !projectScope.value ? props.revision : undefined,
+      page_range: projectScope.value && scope.value === 'range' ?
+        { start_page: fromPage.value, end_page: throughPage.value } : undefined,
+    } })
+    if (selected.value === thread && props.endpoint === endpoint) {
+      track(result.run)
+      void readState()
     }
-    const stream = response.body.pipeThrough(new TextDecoderStream()).getReader()
-    let pending = ''
-    let failure
-    try {
-      for (;;) {
-        const { value, done } = await stream.read()
-        if (done) break
-        pending += value
-        const lines = pending.split('\n')
-        pending = lines.pop()
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue
-          const event = JSON.parse(line.slice(6))
-          if (event.type === 'error') failure = event.message || 'The assistant request failed.'
-          if (event.type === 'progress_update') sending.value = event.text || true
-        }
-      }
-    } finally {
-      stream.releaseLock()
+  } catch (error) {
+    if (selected.value === thread) {
+      problem.value = error.message
+      if (!input.value) input.value = question
     }
-    if (failure) throw new Error(failure)
-    emit('response')
+  } finally {
+    submitting.value = false
+  }
+}
+
+function select(thread) {
+  if (thread === selected.value) return
+  if (props.preview) emit('decide', false)
+  selected.value = thread
+  state.value = null
+  closeEvents()
+  run.value = ''
+  delta.value = ''
+  activity.value = []
+  problem.value = ''
+  operation.value = 'ask'
+  input.value = ''
+  void readState()
+}
+
+async function create() {
+  if (!state.value || props.busy) return
+  try {
+    const thread = await agentApi('/api/agent/threads', { method: 'POST', data: {
+      scope: state.value.scope, resource: state.value.resource, title: props.resourceTitle,
+    } })
+    select(thread.id)
   } catch (error) {
     problem.value = error.message
-    if (!input.value) input.value = question
-  } finally {
-    sending.value = false
-    void readState()
   }
 }
 
@@ -118,18 +190,13 @@ async function decide(accepted) {
   const review = props.preview ?? state.value?.suggestion
   if (!review || deciding.value || props.busy) return
   deciding.value = true
-  const endpoint = new URL(props.endpoint, location.origin)
-  endpoint.pathname += '/suggestion'
+  const url = new URL(props.endpoint, location.origin)
+  url.pathname += '/suggestion'
+  const thread = state.value.id
   try {
-    if (accepted && props.preview?.id === review.id && props.commitSuggestion) await props.commitSuggestion(review)
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: review.id }),
-    })
-    if (!response.ok) throw new Error('Could not update this suggestion.')
-    if (props.preview?.id === review.id && (!accepted || !props.commitSuggestion)) emit('decide', accepted)
-    if (state.value) state.value.suggestion = null
+    if (accepted && props.preview?.id === review.id) await props.commitSuggestion?.(review)
+    await agentApi(url, { method: 'POST', data: { thread, id: review.id } })
+    if (!accepted) emit('decide', false)
     void readState()
   } catch (error) {
     problem.value = error.message
@@ -138,21 +205,66 @@ async function decide(accepted) {
   }
 }
 
-function open() {
-  visible.value = true
-  void readState()
+function setOperation(action) {
+  operation.value = action
+  if (action === 'review') {
+    scope.value = 'project'
+    throughPage.value = props.totalPages
+    input.value = props.prompt
+  }
+}
+
+function openReview() {
+  if (!visible.value) emit('toggle', true)
+  setOperation('review')
+}
+
+async function stop() {
+  if (!run.value) return
+  try {
+    await agentApi('/api/agent/runs/' + encodeURIComponent(run.value) + '/cancel', { method: 'POST' })
+  } catch (error) {
+    problem.value = error.message
+  }
+}
+
+async function recognize() {
+  if (!state.value || pending.value) return
+  const thread = state.value.id
+  problem.value = ''
+  submitting.value = true
+  try {
+    const result = await agentApi(props.endpoint, { method: 'POST', data: {
+      thread, question: 'Retry Transcoda recognition', operation: 'transcoda',
+    } })
+    if (selected.value === thread) {
+      track(result.run)
+      emit('response')
+      void readState()
+    }
+  } catch (error) {
+    problem.value = error.message
+  } finally {
+    submitting.value = false
+  }
 }
 
 function messageParts(text) {
-  return text.split(/(\[[^\]\n]+\]\(chatkit-link:\/\/(?:kern|score|inspire)\?[^\s()]+\))/g).filter(Boolean).map(part => {
-    const match = /^\[([^\]\n]+)\]\((chatkit-link:\/\/[^\s()]+)\)$/.exec(part)
-    return match ? { label: match[1], url: new URL(match[2]) } : { text: part }
-  })
+  const pattern = /\[([^\]\n]+)\]\(((?:chatkit|notadance)-link:\/\/(?:kern|score|inspire)\?[^\s()]+)\)/g
+  const parts = []
+  let cursor = 0
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > cursor) parts.push({ text: text.slice(cursor, match.index) })
+    parts.push({ label: match[1], url: new URL(match[2]) })
+    cursor = match.index + match[0].length
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor) })
+  return parts
 }
 
 async function followLink(url) {
   const query = url.searchParams
-  if (url.hostname === 'score' && props.mode === 'library') {
+  if (url.hostname === 'score' && ['reader', 'melody', 'library'].includes(props.mode)) {
     emit('open-score', query.get('id'))
   } else if (url.hostname === 'kern' && props.mode === 'reader') {
     const [line, field, note] = ['line', 'field', 'note'].map(name => Number(query.get(name)))
@@ -171,101 +283,173 @@ async function synthesize(signature) {
   problem.value = ''
   synthesizing.value = true
   try {
-    await props.renderPerformance(signature)
+    const launched = await props.renderPerformance(signature, state.value?.id)
+    if (launched) track(launched)
   } catch (error) {
     problem.value = error.message
   } finally {
     synthesizing.value = false
+    void readState()
   }
 }
-defineExpose({ open })
-watch([() => props.endpoint, () => props.ready], () => {
+
+defineExpose({ openReview, readState, track, stop })
+watch(() => props.selectedThread, id => { if (id) select(id) })
+watch([visible, () => props.endpoint], ([open], previous) => {
+  if (!open) {
+    stateRequest?.abort()
+    closeEvents()
+    clearTimeout(reviewTimer)
+    run.value = ''
+    delta.value = ''
+    return
+  }
+  if (previous?.[1] !== props.endpoint) {
+    problem.value = ''
+    state.value = null
+  }
   void readState()
 }, { immediate: true })
-watch(() => props.review && [props.review.status, ...props.review.pages.map(page => page.status)].join(','), () => {
+watch([() => props.ready, () => props.text], maybePreview)
+watch(() => props.review?.pages?.map(page => page.status).join(','), () => {
   if (visible.value) void readState()
+})
+watch([() => state.value?.messages, delta, activity, () => props.synthesisStatus], async () => {
+  await nextTick()
+  if (transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight
+}, { deep: true })
+onBeforeUnmount(() => {
+  closeEvents()
+  stateRequest?.abort()
+  clearTimeout(reviewTimer)
 })
 </script>
 
 <template>
-  <aside class="omr-chat" :class="{ 'score-chat': mode === 'reader' || mode === 'melody' }" @keydown.esc.stop="visible = false">
-    <div v-if="preview || stale" class="omr-chat-review">
-      <template v-if="preview">
-        <button type="button" class="primary" :disabled="busy || deciding" @click="decide(true)">Apply to editor</button>
-        <button type="button" class="secondary" :disabled="busy || deciding" @click="decide(false)">Revert</button>
-      </template>
-      <button v-else type="button" class="secondary" :disabled="busy || deciding" @click="decide(false)">Dismiss outdated suggestion</button>
-    </div>
-    <section v-if="visible" id="omr-chat-panel" class="omr-chat-panel" :aria-label="label">
-      <header>
-        <div><h2>{{ label }}</h2><p v-if="guidance">{{ guidance }}</p></div>
-        <button type="button" class="icon-button" title="Close assistant" aria-label="Close assistant" @click="visible = false"><X :size="18" /></button>
+  <Teleport v-if="dock || standalone" :to="dock || 'body'" :disabled="standalone">
+    <section v-if="visible" class="agent-chat" aria-label="MuseAgent" @keydown.esc.stop="!standalone && emit('toggle', false)">
+      <header class="agent-chat-header">
+        <div><h2>MuseAgent</h2><p v-if="guidance">{{ guidance }}</p></div>
+        <div v-if="!standalone" class="agent-chat-buttons">
+          <button v-if="state" type="button" class="icon-button" title="Open in Agent workspace"
+            aria-label="Open in Agent workspace" @click="emit('open-agent', state.id)"><ArrowUpRight :size="17" /></button>
+          <button type="button" class="icon-button" :title="expanded ? 'Restore sidebar' : 'Expand MuseAgent'"
+            :aria-label="expanded ? 'Restore sidebar' : 'Expand MuseAgent'" @click="emit('expand')">
+            <Minimize v-if="expanded" :size="17" /><Maximize v-else :size="17" />
+          </button>
+          <button type="button" class="icon-button" title="Close MuseAgent" aria-label="Close MuseAgent"
+            @click="emit('toggle', false)"><X :size="18" /></button>
+        </div>
       </header>
-      <div ref="transcript" class="omr-chat-history" role="log" aria-label="Review conversation">
-        <p v-for="message in messages" :key="message.id" :data-role="message.role"><button
-            v-if="message.page" type="button" class="text-button" :disabled="busy"
-            @click="emit('select-page', message.page)">Page {{ message.page }}</button><template
-            v-for="(part, index) in messageParts(message.page ? message.text.slice(('Page ' + message.page).length) : message.text)" :key="index">
-            <button v-if="part.url" type="button" class="text-button"
-              :disabled="busy || (part.url.hostname === 'inspire' && (!ready || preview || synthesizing))"
-              @click="followLink(part.url)">{{ part.label }}</button><template v-else>{{ part.text }}</template>
-          </template></p>
-        <p v-if="sending" role="status">{{ sending === true ? 'Sending request…' : sending }}</p>
-        <p v-if="synthesisStatus" role="status">{{ synthesisStatus }}</p>
-        <p v-if="extraProgress" role="status">{{ extraProgress }}</p>
+
+      <div v-if="!standalone && state" class="agent-chat-picker">
+        <select :value="selected" aria-label="Current conversation" :disabled="!canChangeThread"
+          @change="select($event.target.value)">
+          <option v-for="thread in state.threads" :key="thread.id" :value="thread.id">
+            {{ thread.title }}
+          </option>
+        </select>
+        <button type="button" class="icon-button" title="New conversation" aria-label="New conversation"
+          :disabled="!canChangeThread" @click="create"><Plus :size="18" /></button>
       </div>
-      <div v-if="customComposer" class="omr-chat-composer"><slot name="composer" /></div>
-      <form v-else-if="endpoint" class="omr-chat-form" @submit.prevent="send">
-        <label v-if="mode === 'omr'">Review scope
+
+      <div ref="transcript" class="agent-chat-history" role="log" aria-label="Conversation">
+        <p v-if="!state?.messages.length && !pending" class="agent-chat-empty">{{ state ? 'Start a conversation.' : 'Opening conversation…' }}</p>
+        <p v-for="message in state?.messages || []" :key="message.id" :data-role="message.role">
+          <button v-if="message.page" type="button" class="text-button" :disabled="busy"
+            @click="emit('select-page', message.page)">Page {{ message.page }}</button><template
+            v-for="(part, index) in messageParts(message.page ? message.text.replace(/^Page \d+/, '') : message.text)" :key="index">
+            <button v-if="part.url" type="button" class="text-button"
+              :disabled="busy || (part.url.hostname === 'inspire' && (!renderPerformance || !ready || preview || synthesizing))"
+              @click="followLink(part.url)">{{ part.label }}</button><template v-else>{{ part.text }}</template>
+          </template>
+        </p>
+        <ul v-if="activity.length" class="agent-activity" aria-label="Agent activity">
+          <li v-for="(event, index) in activity" :key="index">{{ event.label }}{{ event.status === 'running' ? '…' : event.status === 'completed' ? ' ✓' : '' }}</li>
+        </ul>
+        <p v-if="delta" data-role="assistant">{{ delta }}</p>
+        <p v-else-if="pending && !activity.length" role="status">Waiting for MuseAgent…</p>
+        <p v-if="synthesisStatus" role="status">{{ synthesisStatus }}</p>
+        <p v-if="standalone && activeReview" role="status">
+          {{ activeReview.pages.filter(page => ['changed', 'unchanged'].includes(page.status)).length }} /
+          {{ activeReview.pages.length }} pages reviewed · {{ activeReview.status }}
+        </p>
+      </div>
+
+      <div v-if="preview || (!standalone && stale)" class="agent-chat-decisions">
+        <template v-if="preview">
+          <button type="button" class="primary" :disabled="busy || deciding" @click="decide(true)">Apply to editor</button>
+          <button type="button" class="secondary" :disabled="busy || deciding" @click="decide(false)">Revert</button>
+        </template>
+        <button v-else type="button" class="secondary" :disabled="busy || deciding" @click="decide(false)">
+          Dismiss outdated suggestion
+        </button>
+      </div>
+      <p v-if="problem" role="alert" class="agent-chat-error">{{ problem }}</p>
+      <div v-show="customComposer" class="agent-chat-composer"><slot name="composer" /></div>
+      <form v-if="!customComposer" class="agent-chat-form" @submit.prevent="send">
+        <label v-if="operation === 'review'">Review scope
           <select v-model="scope">
             <option value="project">Project (all pages by default)</option>
             <option value="range">Page range</option>
             <option value="page">Page {{ pageNumber }}</option>
           </select>
         </label>
-        <div v-if="scope === 'range'" class="omr-chat-range">
-          <label>From page <input v-model.number="fromPage" type="number" min="1" :max="totalPages" required /></label>
-          <label>Through page <input v-model.number="throughPage" type="number" min="1" :max="totalPages" required /></label>
+        <div v-if="scope === 'range' && operation === 'review'" class="agent-chat-range">
+          <label>From <input v-model.number="fromPage" type="number" min="1" :max="totalPages" required /></label>
+          <label>Through <input v-model.number="throughPage" type="number" min="1" :max="totalPages" required /></label>
         </div>
-        <textarea v-model="input" :rows="mode === 'omr' ? 6 : 3" maxlength="4000" :aria-label="mode === 'omr' ? 'Review instructions' : 'Message'" />
-        <p v-if="state && !state.available">Connect a model on the server to use the assistant.</p>
+        <div v-if="operation !== 'ask'" class="agent-chat-actions">
+          <strong>{{ { edit: 'Edit Kern', review: 'Review pages', locate: 'Locate in score' }[operation] }}</strong>
+          <button type="button" class="text-button" @click="setOperation('ask'); input = ''">Back to chat</button>
+        </div>
+        <textarea v-model="input" :rows="operation === 'review' ? 5 : 3" maxlength="4000"
+          :aria-label="operation === 'review' ? 'Review instructions' : 'Message'" />
+        <p v-if="state && !state.available">Connect a model on the server to use MuseAgent.</p>
         <p v-else-if="!validRange">Choose a range from 1 to {{ totalPages }}.</p>
         <p v-else-if="projectScope && dirty">Save your edits before starting a project review.</p>
-        <div class="omr-chat-actions">
+        <div v-if="operation === 'ask'" class="agent-chat-actions">
+          <button v-if="!standalone && mode === 'reader'" type="button" class="text-button"
+            :disabled="!ready || busy || Boolean(preview)" @click="setOperation('edit')">Edit Kern</button>
+          <button v-if="!standalone && mode === 'reader'" type="button" class="text-button"
+            :disabled="!ready || busy" @click="setOperation('locate')">Locate</button>
+          <button v-if="!standalone && mode === 'omr'" type="button" class="text-button"
+            :disabled="!totalPages || busy" @click="openReview">Review pages</button>
+          <button v-if="retryRecognition" type="button" class="text-button"
+            :disabled="pending || busy" @click="recognize">Retry Transcoda</button>
           <slot name="actions" />
-          <button v-if="renderPerformance && state?.inspire_available" type="button" class="secondary"
+          <button v-if="renderPerformance && state?.inspire_available" type="button" class="text-button"
             :disabled="synthesizing || !ready || busy || Boolean(preview)" @click="synthesize()">Synthesize with INSPIRE</button>
+        </div>
+        <div class="agent-chat-actions agent-chat-send">
+          <button v-if="canStop" type="button" class="secondary" @click="stop">Stop</button>
           <button type="submit" class="primary" :disabled="!canSend"><Send :size="16" /> Send</button>
         </div>
       </form>
     </section>
-    <p v-if="problem" role="alert" class="omr-chat-error">{{ problem }}</p>
-    <button type="button" class="omr-chat-launcher" :title="(visible ? 'Close ' : 'Open ') + label" :aria-label="label" :aria-expanded="visible"
-      @click="visible ? visible = false : open()"><MessageCircle :size="23" /></button>
-  </aside>
+  </Teleport>
 </template>
 
 <style scoped>
-.omr-chat { position: fixed; z-index: 5; right: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom)); display: grid; justify-items: end; gap: .65rem; }
-.omr-chat.score-chat { bottom: max(3.3rem, calc(env(safe-area-inset-bottom) + 2.5rem)); }
-.score-chat .omr-chat-panel { height: min(35rem, calc(100dvh - 9rem)); }
-.omr-chat-launcher { width: 50px; height: 50px; display: grid; place-items: center; border: 0; border-radius: 50%; background: #301d52; color: white; box-shadow: 0 4px 18px #21133b35; }
-.omr-chat-panel { width: min(27rem, calc(100vw - 2.5rem)); height: min(38rem, calc(100dvh - 6rem)); display: flex; flex-direction: column; overflow: hidden; background: white; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 10px 40px #24194530; }
-.omr-chat-panel header { display: flex; align-items: center; justify-content: space-between; padding: .55rem .72rem; border-bottom: 1px solid var(--line); }
-.omr-chat-panel h2 { font-size: .95rem; }
-.omr-chat-panel header p { color: var(--muted); font-size: .78rem; }
-.omr-chat-history { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: .45rem; padding: .65rem; }
-.omr-chat-history p { font-size: .83rem; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--pale); border-radius: 8px; padding: .5rem .65rem; }
-.omr-chat-history [data-role="user"] { align-self: end; background: #f1eaf9; }
-.omr-chat-composer { flex: 0 1 auto; max-height: 77%; overflow: auto; border-top: 1px solid var(--line); }
-.omr-chat-form { display: grid; gap: .45rem; padding: .65rem; border-top: 1px solid var(--line); font-size: .82rem; }
-.omr-chat-form label { display: flex; align-items: center; justify-content: space-between; }
-.omr-chat-range { display: flex; flex-wrap: wrap; gap: .4rem .8rem; }
-.omr-chat-range label { gap: .35rem; }
-.omr-chat-range input { width: 4rem; }
-.omr-chat-form textarea { display: block; width: 100%; max-height: 25dvh; resize: vertical; font: inherit; border: 1px solid var(--line); border-radius: 7px; padding: .45rem; }
-.omr-chat-form button { justify-self: end; }
-.omr-chat-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .4rem; }
-.omr-chat-review, .omr-chat-error { background: white; border: 1px solid var(--line); border-radius: 10px; padding: .45rem; display: flex; gap: .4rem; }
-.omr-chat-error { max-width: min(26rem, 85vw); font-size: .8rem; color: #a33d35; }
+.agent-chat { background: var(--paper); display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
+.agent-chat-header, .agent-chat-picker { display: flex; align-items: center; justify-content: space-between; padding: .55rem .8rem; gap: .4rem; border-bottom: 1px solid var(--line); }
+.agent-chat-header h2 { font-size: 1rem; }
+.agent-chat-header p, .agent-chat-empty { color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
+.agent-chat-buttons { display: flex; flex-shrink: 0; }
+.agent-chat-picker select { flex: 1; min-width: 0; }
+.agent-chat-history { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: start; gap: .5rem; padding: .8rem; }
+.agent-chat-history p { font-size: .88rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 76ch; }
+.agent-chat-history [data-role] { background: var(--pale); border-radius: 9px; padding: .5rem .65rem; }
+.agent-chat-history [data-role="user"] { align-self: end; background: #f1eaf9; }
+.agent-activity { color: var(--muted); list-style: none; font-size: .8rem; margin: 0; padding: 0; }
+.agent-chat-composer, .agent-chat-form { flex: 0 1 auto; max-height: 73%; overflow: auto; border-top: 1px solid var(--line); }
+.agent-chat-form { display: grid; gap: .45rem; padding: .65rem; font-size: .83rem; }
+.agent-chat-form label, .agent-chat-actions { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.agent-chat-range { display: flex; flex-wrap: wrap; gap: .4rem .8rem; }
+.agent-chat-range input { width: 4rem; }
+.agent-chat-form textarea { width: 100%; max-height: 25dvh; resize: vertical; font: inherit; border: 1px solid var(--line); border-radius: 7px; padding: .45rem; }
+.agent-chat-form label { justify-content: space-between; }
+.agent-chat-send { justify-content: flex-end; }
+.agent-chat-decisions { display: flex; flex-wrap: wrap; gap: .4rem; padding: .4rem .65rem; }
+.agent-chat-error { font-size: .82rem; color: #a33d35; padding: .4rem .65rem; }
 </style>
