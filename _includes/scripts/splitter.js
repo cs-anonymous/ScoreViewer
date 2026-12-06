@@ -33,6 +33,9 @@ SPLITTER.prototype.setPositionX = function(xPosition) {
 		xPosition = this.maxXPos;
 	}
 	this.positionX = xPosition;
+	if (document.body.classList.contains("scoreviewer-embedded")) {
+		document.body.style.setProperty("--kern-splitter-width", xPosition + "px");
+	}
 
 	if (!this.leftContent) {
 		this.leftContent = document.querySelector('#input');

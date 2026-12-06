@@ -7,6 +7,7 @@ const props = defineProps({
   text: String, ready: Boolean, dirty: Boolean, busy: Boolean, preview: Object, review: Object,
   mode: { type: String, default: 'omr' }, label: { type: String, default: 'MuseAgent' },
   guidance: String, renderPerformance: Function, synthesisStatus: String, commitSuggestion: Function,
+  customComposer: Boolean, extraMessages: Array, extraProgress: String,
 })
 const emit = defineEmits(['preview', 'decide', 'response', 'select-page', 'locate', 'open-score'])
 const visible = ref(false)
@@ -20,6 +21,15 @@ const deciding = ref(false)
 const synthesizing = ref(false)
 const problem = ref('')
 const transcript = ref(null)
+const messages = computed(() => {
+  const chat = state.value?.messages ?? []
+  if (!props.extraMessages?.length) return chat
+  return [...chat, ...props.extraMessages].sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0))
+})
+watch([messages, () => props.extraProgress], async () => {
+  await nextTick()
+  if (transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight
+}, { deep: true })
 const stale = computed(() => state.value?.suggestion && !props.preview && state.value.suggestion.base !== props.text)
 const projectScope = computed(() => props.mode === 'omr' && scope.value !== 'page')
 const usesKern = computed(() => ['omr', 'reader', 'melody'].includes(props.mode))
@@ -192,7 +202,7 @@ watch(() => props.review && [props.review.status, ...props.review.pages.map(page
         <button type="button" class="icon-button" aria-label="Close assistant" @click="visible = false"><X :size="18" /></button>
       </header>
       <div ref="transcript" class="omr-chat-history" role="log" aria-label="Review conversation">
-        <p v-for="message in state?.messages" :key="message.id" :data-role="message.role"><button
+        <p v-for="message in messages" :key="message.id" :data-role="message.role"><button
             v-if="message.page" type="button" class="text-button" :disabled="busy"
             @click="emit('select-page', message.page)">Page {{ message.page }}</button><template
             v-for="(part, index) in messageParts(message.page ? message.text.slice(('Page ' + message.page).length) : message.text)" :key="index">
@@ -202,8 +212,10 @@ watch(() => props.review && [props.review.status, ...props.review.pages.map(page
           </template></p>
         <p v-if="sending" role="status">{{ sending === true ? 'Sending request…' : sending }}</p>
         <p v-if="synthesisStatus" role="status">{{ synthesisStatus }}</p>
+        <p v-if="extraProgress" role="status">{{ extraProgress }}</p>
       </div>
-      <form v-if="endpoint" class="omr-chat-form" @submit.prevent="send">
+      <div v-if="customComposer" class="omr-chat-composer"><slot name="composer" /></div>
+      <form v-else-if="endpoint" class="omr-chat-form" @submit.prevent="send">
         <label v-if="mode === 'omr'">Review scope
           <select v-model="scope">
             <option value="project">Project (all pages by default)</option>
@@ -220,7 +232,7 @@ watch(() => props.review && [props.review.status, ...props.review.pages.map(page
         <p v-else-if="!validRange">Choose a range from 1 to {{ totalPages }}.</p>
         <p v-else-if="projectScope && dirty">Save your edits before starting a project review.</p>
         <div class="omr-chat-actions">
-          <slot name="actions" :close="() => { visible = false }" />
+          <slot name="actions" />
           <button v-if="renderPerformance && state?.inspire_available" type="button" class="secondary"
             :disabled="synthesizing || !ready || busy || Boolean(preview)" @click="synthesize()">Synthesize with INSPIRE</button>
           <button type="submit" class="primary" :disabled="!canSend"><Send :size="16" /> Send</button>
@@ -245,6 +257,7 @@ watch(() => props.review && [props.review.status, ...props.review.pages.map(page
 .omr-chat-history { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: .45rem; padding: .65rem; }
 .omr-chat-history p { font-size: .83rem; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--pale); border-radius: 8px; padding: .5rem .65rem; }
 .omr-chat-history [data-role="user"] { align-self: end; background: #f1eaf9; }
+.omr-chat-composer { flex: 0 1 auto; max-height: 77%; overflow: auto; border-top: 1px solid var(--line); }
 .omr-chat-form { display: grid; gap: .45rem; padding: .65rem; border-top: 1px solid var(--line); font-size: .82rem; }
 .omr-chat-form label { display: flex; align-items: center; justify-content: space-between; }
 .omr-chat-range { display: flex; flex-wrap: wrap; gap: .4rem .8rem; }

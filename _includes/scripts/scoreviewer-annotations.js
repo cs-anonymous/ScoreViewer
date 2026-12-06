@@ -188,7 +188,7 @@ function connectReaderAnnotations() {
 
   scroller.addEventListener("pointerdown", event => {
     ignoreClick = false;
-    if (!readerAnnotationView.editing || !["box", "scope"].includes(readerAnnotationView.tool) ||
+    if (!readerAnnotationView.editing || readerAnnotationView.tool !== "box" ||
         event.pointerType !== "mouse" || event.button !== 0 || !event.target.closest(".scoreviewer-page")) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
   });

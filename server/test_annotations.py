@@ -1,10 +1,12 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from server.annotation_assistant import ProposalReply, ProposalRequest, assistant_scope, parse_proposals
+from server.annotation_assistant import ProposalReply, ProposalRequest, assistant_scope, parse_proposals, propose
 from server.annotations import AnnotationGroup, AnnotationStore, migrate_groups, score_index, validate_groups
 
 
@@ -71,12 +73,15 @@ class AnnotationTests(unittest.TestCase):
 
     def test_assistant_rejects_outside_notes_and_overlapping_fingers(self):
         request = ProposalRequest(score_revision='a' * 64, tasks=['suggest_fingering'],
-                                  targets=['note-L6F2S1', 'note-L6F2S2'], hand='right')
-        _, _, events, beats, note_ids, beat_ids = assistant_scope(request, self.index, [])
-        first, second = sorted(note_ids)
+                                  start_page=1, end_page=1, hand='right')
+        events, beats, note_ids, beat_ids = assistant_scope(request, self.index, [])
+        addresses = {event['target']: event['id'] for event in events}
+        first, second = (addresses['note-L6F2S1'], addresses['note-L6F2S2'])
+        outside = addresses['note-L11F2']
+        self.assertNotIn(outside, note_ids)
         reply = ProposalReply.model_validate({'annotations': [{
             'type': 'fingering', 'hand': 'right', 'notes': [
-                {'id': first, 'digit': 2}, {'id': second, 'digit': 2}, {'id': 'outside', 'digit': 3},
+                {'id': first, 'digit': 2}, {'id': second, 'digit': 2}, {'id': outside, 'digit': 3},
             ],
         }]})
         groups, rejected = parse_proposals(reply, request, {item['id']: item for item in events},
@@ -84,6 +89,21 @@ class AnnotationTests(unittest.TestCase):
         self.assertEqual(len(groups), 1)
         self.assertEqual(len(groups[0]['items']), 1)
         self.assertEqual(len(rejected), 2)
+
+    def test_requests_process_each_page_with_read_only_neighboring_context(self):
+        request = ProposalRequest(score_revision='a' * 64, tasks=['identify_chords'], start_page=1, end_page=2)
+        scope = assistant_scope(request, self.index, [])
+        with patch('server.annotation_assistant.request_reply', return_value=ProposalReply(annotations=[])) as model:
+            events = list(propose(request, self.index, scope))
+        self.assertEqual([event['progress'] for event in events[:-1]], ['Page 1 of 2', 'Page 2 of 2'])
+        for page, call in enumerate(model.call_args_list, 1):
+            data = json.loads(call.args[1])
+            self.assertEqual(data['page'], page)
+            self.assertEqual({event['page'] for event in data['events']}, {1, 2})
+            for key, field in [('editableNoteIds', 'id'), ('editableBeatIds', 'beatId')]:
+                self.assertEqual({event['page'] for event in data['events'] if event[field] in data[key]}, {page})
+        with self.assertRaises(HTTPException):
+            assistant_scope(request.model_copy(update={'end_page': 3}), self.index, [])
 
 
 if __name__ == '__main__':

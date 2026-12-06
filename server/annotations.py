@@ -288,7 +288,8 @@ def score_index(text):
         target = element.get('startid', '').lstrip('#')
         if target in targets and (digit := ''.join(element.itertext()).strip()):
             targets[target]['existing_fingering'] = digit
-    return {'digest': notation['digest'], 'kern': notation['kern'], 'targets': targets, 'measures': measures}
+    return {'digest': notation['digest'], 'kern': notation['kern'], 'targets': targets, 'measures': measures,
+            'page_count': notation['pageCount']}
 
 
 def validate_groups(groups, index):

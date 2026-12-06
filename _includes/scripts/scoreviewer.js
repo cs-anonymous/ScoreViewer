@@ -161,6 +161,10 @@ function connectScoreViewer() {
     EDITOR.setFontSize(parseFloat(getComputedStyle(EDITOR.container).fontSize) - 2);
     EDITOR.session.setUseWorker(false);
     connectScoreViewport();
+    if (scoreViewportSourceSync) {
+      const input = document.querySelector("#input");
+      new ResizeObserver(() => emitScoreViewerMessage("source-width", { width: input.clientWidth })).observe(input);
+    }
   }
   window.ScoreViewer = {
     getMelodyScore(text, mode) {
@@ -246,7 +250,7 @@ function connectScoreViewer() {
         return {...scoreViewerPage};
       });
     }),
-    setOptions({showSource, sourceOnly, compactSource, breaks, zoom, readingMode, pagesPerRow, paper, fontSize, editorFontSize} = {}) {
+    setOptions({showSource, sourceFooter, sourceOnly, compactSource, breaks, zoom, readingMode, pagesPerRow, paper, fontSize, editorFontSize} = {}) {
       let changed = false;
       let viewportChanged = false;
       if (scoreViewerEmbedded && typeof compactSource === "boolean" && compactSource !== scoreViewerOptions.compactSource) {
@@ -267,6 +271,11 @@ function connectScoreViewer() {
         toggleTextVisibility(true);
         document.body.classList.toggle("scoreviewer-source-hidden", !showSource);
         changed = true;
+      }
+      if (scoreViewportSourceSync && typeof sourceFooter === "boolean" &&
+          document.body.classList.contains("scoreviewer-source-footer") !== sourceFooter) {
+        document.body.classList.toggle("scoreviewer-source-footer", sourceFooter);
+        EDITOR.resize();
       }
       if (typeof sourceOnly === "boolean") EDITOR.resize();
       if (["source", "auto", "line", "none"].includes(breaks) && scoreViewerOptions.breaks !== breaks) {

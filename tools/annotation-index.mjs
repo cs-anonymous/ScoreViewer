@@ -27,7 +27,7 @@ try {
     pages[id] = toolkit.getPageWithElement(id)
   }
   process.stdout.write(JSON.stringify({
-    digest: createHash('sha256').update(kern).digest('hex'), kern, mei, pages,
+    digest: createHash('sha256').update(kern).digest('hex'), kern, mei, pages, pageCount: toolkit.getPageCount(),
   }))
 } finally {
   toolkit.destroy()

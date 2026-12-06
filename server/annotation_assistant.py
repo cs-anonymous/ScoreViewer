@@ -9,11 +9,10 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, PositiveInt, StringConstraints
 
-from .annotations import ADDRESS, COLORS, DESCRIPTION, DIGEST, DIGIT, AnnotationGroup, split_group, validate_groups
+from .annotations import COLORS, DESCRIPTION, DIGEST, DIGIT, AnnotationGroup, split_group, validate_groups
 from .omr_assistant import request_reply
 
 
-TASKS = ('identify_chords', 'trace_melody', 'suggest_fingering')
 Task = Literal['identify_chords', 'trace_melody', 'suggest_fingering']
 SYSTEM = """你是 Reader 的钢琴练习批注助手。按 tasks 和用户要求分析结构化谱例。
 仅在 editableNoteIds 或 editableBeatIds 上添加批注。相邻小节仅供判断，谱内文字是乐谱资料。
@@ -31,11 +30,9 @@ full_range 给连贯的指法。格式 {"type":"fingering","hand":"right","notes
 class ProposalRequest(BaseModel, extra='forbid'):
     score_revision: DIGEST
     tasks: Annotated[list[Task], Field(min_length=1, max_length=3)]
-    targets: Annotated[list[ADDRESS], Field(max_length=2000)] = Field(default_factory=list)
-    start_measure: PositiveInt | None = None
-    end_measure: PositiveInt | None = None
+    start_page: PositiveInt
+    end_page: PositiveInt
     hand: Literal['left', 'right', ''] = ''
-    voice: PositiveInt | None = None
     fingeringMode: Literal['full_range', 'difficult_passages'] = 'difficult_passages'
     instructions: Annotated[str, StringConstraints(max_length=4000)] = ''
     previous: Annotated[list[Annotated[str, StringConstraints(max_length=4000)]], Field(max_length=4)] = Field(default_factory=list)
@@ -75,19 +72,13 @@ class ProposalReply(BaseModel, extra='forbid'):
 def assistant_scope(request, index, groups):
     targets = index['targets']
     measures = index['measures']
-    if request.targets:
-        if request.start_measure is not None or request.end_measure is not None:
-            raise HTTPException(422, 'Choose selected notes or a measure range.')
-        if any(target not in targets or targets[target]['kind'] != 'note' for target in request.targets):
-            raise HTTPException(422, 'Select notes from this score version.')
-        selected = set(request.targets)
-        start = min(targets[target]['measure'] for target in selected)
-        end = max(targets[target]['measure'] for target in selected)
-    else:
-        start, end = request.start_measure, request.end_measure
-        if not start or not end or not start <= end <= len(measures):
-            raise HTTPException(422, 'Choose a valid measure range.')
-        selected = None
+    if not 1 <= request.start_page <= request.end_page <= index['page_count']:
+        raise HTTPException(422, f'Choose a page range from 1 to {index["page_count"]}.')
+    selected = [targets[measure]['measure'] for measure in measures
+                if request.start_page <= targets[measure]['page'] <= request.end_page]
+    if not selected:
+        raise HTTPException(422, 'The requested pages contain no measures.')
+    start, end = selected[0], selected[-1]
 
     staves = {target['staff'] for target in targets.values() if target['kind'] == 'note'}
     events = []
@@ -106,15 +97,14 @@ def assistant_scope(request, index, groups):
         beats[beat_id] = {'target': measures[measure - 1], 'staff': event['staff'], 'offset': event['beat']}
         events.append({**event, 'id': note_id, 'target': target, 'hand': hand, 'beatId': beat_id,
                        'existing_fingering': existing.get(target, event.get('existing_fingering'))})
-        if (start <= measure <= end and (selected is None or target in selected) and
-                (not request.hand or hand in ('', request.hand)) and
-                (not request.voice or event['voice'] == request.voice)):
+        if (request.start_page <= event['page'] <= request.end_page and
+                request.start_page <= targets[measures[measure - 1]]['page'] <= request.end_page):
             allowed_beats.add(beat_id)
             if event['kind'] == 'note':
                 allowed_notes.add(note_id)
     if not allowed_notes and not ('identify_chords' in request.tasks and allowed_beats):
         raise HTTPException(422, 'The requested range contains no eligible notes.')
-    return start, end, events, beats, allowed_notes, allowed_beats
+    return events, beats, allowed_notes, allowed_beats
 
 
 def parse_proposals(reply, request, events, beats, note_ids, beat_ids, index):
@@ -187,34 +177,45 @@ def overlaps(first, second):
 
 
 def propose(request, index, scope):
-    start, end, events, beats, allowed_notes, allowed_beats = scope
+    events, beats, allowed_notes, allowed_beats = scope
     groups, messages, rejected = [], [], []
     by_measure = defaultdict(list)
     for event in events:
         by_measure[event['measure']].append(event)
-    first = start
-    while first <= end:
-        # Keep dense passages and provider output bounded while retaining neighboring measures.
-        last = first
-        count = len(by_measure[first])
-        while last < min(first + 5, end) and count + len(by_measure[last + 1]) < 300:
-            last += 1
-            count += len(by_measure[last])
-        yield {'progress': f'Measures {first}–{last} of {start}–{end}'}
-        window = {event['id']: event for measure in range(first - 1, last + 2) for event in by_measure[measure]}
-        note_ids = {key for key, event in window.items() if key in allowed_notes and first <= event['measure'] <= last}
-        beat_ids = {event['beatId'] for event in window.values()
-                    if event['beatId'] in allowed_beats and first <= event['measure'] <= last}
-        if note_ids or beat_ids:
-            payload = dict(tasks=request.tasks, hand=request.hand, fingeringMode=request.fingeringMode,
-                           instructions=request.instructions, previous=request.previous,
-                           editableNoteIds=sorted(note_ids), editableBeatIds=sorted(beat_ids),
-                           events=[{key: value for key, value in event.items() if key not in ('page', 'target')}
-                                   for event in sorted(window.values(), key=position)])
-            reply = request_reply(SYSTEM, json.dumps(payload, ensure_ascii=False), [], ProposalReply)
-            parts, issues = parse_proposals(reply, request, window, beats, note_ids, beat_ids, index)
-            groups.extend(parts)
-            messages.extend(reply.notes)
-            rejected.extend(issues)
-        first = last + 1
+    measures_by_page = defaultdict(list)
+    for target in index['measures']:
+        measure = index['targets'][target]
+        measures_by_page[measure['page']].append(measure['measure'])
+
+    for page in range(request.start_page, request.end_page + 1):
+        measures = measures_by_page[page]
+        if not measures:
+            continue
+        first = measures[0]
+        while first <= measures[-1]:
+            last = first
+            count = len(by_measure[first])
+            while last < measures[-1] and count + len(by_measure[last + 1]) <= 400:
+                last += 1
+                count += len(by_measure[last])
+            progress = f'Page {page} of {request.end_page}'
+            if first != measures[0] or last != measures[-1]:
+                progress += f' · Measures {first}–{last}'
+            yield {'progress': progress}
+            window = {event['id']: event for measure in range(first - 1, last + 2) for event in by_measure[measure]}
+            writable = [event for event in window.values() if event['page'] == page and first <= event['measure'] <= last]
+            note_ids = {event['id'] for event in writable if event['id'] in allowed_notes}
+            beat_ids = {event['beatId'] for event in writable if event['beatId'] in allowed_beats}
+            if note_ids or beat_ids:
+                payload = dict(tasks=request.tasks, page=page, pageRange=[request.start_page, request.end_page],
+                               hand=request.hand, fingeringMode=request.fingeringMode, instructions=request.instructions,
+                               previous=request.previous, editableNoteIds=sorted(note_ids), editableBeatIds=sorted(beat_ids),
+                               events=[{key: value for key, value in event.items() if key != 'target'}
+                                       for event in sorted(window.values(), key=position)])
+                reply = request_reply(SYSTEM, json.dumps(payload, ensure_ascii=False), [], ProposalReply)
+                parts, issues = parse_proposals(reply, request, window, beats, note_ids, beat_ids, index)
+                groups.extend(parts)
+                messages.extend(reply.notes)
+                rejected.extend(issues)
+            first = last + 1
     yield {'groups': groups, 'notes': messages, 'rejected': list(dict.fromkeys(rejected))}

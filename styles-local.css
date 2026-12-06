@@ -134,6 +134,28 @@ body.scoreviewer-embedded,
 	left: 0 !important;
 }
 
+.scoreviewer-source-footer #input {
+	bottom: 38px;
+}
+
+@media (max-width: 720px) {
+	.scoreviewer-source-footer {
+		--kern-narrow-width: min(var(--kern-splitter-width, 400px), 56vw);
+	}
+
+	.scoreviewer-source-footer #input {
+		width: var(--kern-narrow-width) !important;
+	}
+
+	.scoreviewer-source-footer #splitter {
+		left: var(--kern-narrow-width) !important;
+	}
+
+	.scoreviewer-source-footer #output-container {
+		left: calc(var(--kern-narrow-width) + 15px) !important;
+	}
+}
+
 .scoreviewer-embedded.scoreviewer-source-only #input {
 	display: block;
 	width: 100% !important;

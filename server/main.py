@@ -373,7 +373,8 @@ def score_annotations(key: str, request: Request):
         'page', 'kind', 'measure', 'measure_label', 'staff', 'voice', 'beat', 'staves',
     )} for target, data in index['targets'].items()}
     return {'score_revision': detail['revision'], 'kern_sha256': index['digest'],
-            'revision': revision, 'groups': groups, 'targets': targets, 'measures': index['measures']}
+            'revision': revision, 'groups': groups, 'targets': targets, 'measures': index['measures'],
+            'page_count': index['page_count']}
 
 
 @app.put('/api/scores/{key}/annotations')

@@ -183,13 +183,13 @@ class ChatStore(Store[Context]):
             item = ITEM.validate_json(row['item'])
             if isinstance(item, UserMessageItem):
                 text = '\n'.join(part.text for part in item.content if isinstance(part, UserMessageTextContent))
-                messages.append({'id': item.id, 'role': 'user', 'text': text})
+                messages.append({'id': item.id, 'role': 'user', 'text': text, 'created_at': item.created_at.isoformat()})
             elif isinstance(item, AssistantMessageItem):
                 text = '\n'.join(part.text for part in item.content)
                 if text == 'Project review queued. Follow the page-by-page progress above the score.':
                     text = '校订任务已提交，等待处理。'
                 page = re.match(r'^Page (\d+) · ', text)
-                messages.append({'id': item.id, 'role': 'assistant', 'text': text,
+                messages.append({'id': item.id, 'role': 'assistant', 'text': text, 'created_at': item.created_at.isoformat(),
                                  'page': int(page[1]) if page else None})
         return messages
 
