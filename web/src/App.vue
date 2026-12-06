@@ -46,6 +46,12 @@ let postAuthRoute
 const loadingLibrary = ref(true)
 const ready = ref(false)
 let pendingScore
+let tabSequence = 0
+const restoringReader = ref(false)
+let readerRestoreRequest
+let readerWorkspaceOwner
+let readerWorkspaceTimer
+let lastReaderWorkspace
 const starting = ref(true)
 const busy = ref(false)
 const focus = ref(false)
@@ -78,6 +84,12 @@ const {
 const preferences = computed(() => ({ ...READER_DEFAULTS, ...pageSettings.value.reader }))
 const rate = ref(globalSettings.value.rate)
 const current = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
+const readerWorkspace = computed(() => {
+  const opened = tabs.value.filter(tab => tab.id).map(tab => ({ id: tab.id, page: tab.readingPage }))
+  const previous = pageSettings.value.reader?.workspace?.active
+  const active = current.value?.id || (opened.some(tab => tab.id === previous) ? previous : opened.at(-1)?.id) || null
+  return { active, tabs: opened }
+})
 const omrRoute = computed(() => route.value === '/omr' || route.value.startsWith('/omr/'))
 const omrTask = computed(() => route.value.split('/')[2] || null)
 const melodyRoute = computed(() => route.value === '/melody' || route.value.startsWith('/melody/'))
@@ -489,10 +501,14 @@ async function signOut() {
   if (omr.value?.canLeave?.() === false) return
   syncText()
   if (tabs.value.some(tab => tab.dirty) && !window.confirm('Sign out and discard unsaved score changes?')) return
+  saveReaderWorkspace()
+  readerRestoreRequest?.abort()
   await changeSession('logout')
   openingScore?.abort()
   libraryRequest?.abort()
   pendingScore = undefined
+  readerWorkspaceOwner = undefined
+  lastReaderWorkspace = undefined
   postAuthRoute = undefined
   activeKey.value = null
   tabs.value = []
@@ -674,14 +690,90 @@ function activate(tab, showMelody = false) {
   }
 }
 
-function addTab(score, showMelody = false) {
-  tabs.value.push({
-    ...score, key: score.id || crypto.randomUUID(), baseline: undefined, dirty: !score.id,
+function scoreTab(score, readingPage = 1) {
+  return {
+    ...score, key: score.id ? `${score.id}:${++tabSequence}` : crypto.randomUUID(), baseline: undefined, dirty: !score.id,
+    readingPage, lastPosition: { page: readingPage },
+  }
+}
+
+function saveReaderWorkspace() {
+  clearTimeout(readerWorkspaceTimer)
+  const owner = account.value?.id
+  if (!owner || readerWorkspaceOwner !== owner) return
+  const workspace = readerWorkspace.value
+  const serialized = JSON.stringify(workspace)
+  if (serialized === lastReaderWorkspace) return
+  lastReaderWorkspace = serialized
+  void saveSettings('reader', { workspace }, { keepalive: true }).catch(() => {
+    if (account.value?.id === owner && lastReaderWorkspace === serialized) lastReaderWorkspace = undefined
   })
+}
+
+watch(() => JSON.stringify(readerWorkspace.value), () => {
+  clearTimeout(readerWorkspaceTimer)
+  readerWorkspaceTimer = setTimeout(saveReaderWorkspace, 300)
+})
+
+function flushReaderWorkspace() {
+  if (document.visibilityState === 'hidden') saveReaderWorkspace()
+}
+
+watch([ready, route, () => account.value?.id], async ([viewerReady, path, owner], _, onCleanup) => {
+  if (!viewerReady || path !== '/reader' || !owner || owner === readerWorkspaceOwner ||
+      pendingScore || openingScore || tabs.value.length) return
+  const saved = pageSettings.value.reader?.workspace
+  const entries = new Map()
+  if (Array.isArray(saved?.tabs)) {
+    for (const tab of saved.tabs) {
+      if (typeof tab?.id === 'string' && /^(?:[a-f0-9]{32}|(?:sample|library|compact)-[a-f0-9]{64})$/.test(tab.id)) {
+        entries.set(tab.id, tab.page)
+      }
+    }
+  }
+  if (!entries.size) {
+    readerWorkspaceOwner = owner
+    lastReaderWorkspace = JSON.stringify(readerWorkspace.value)
+    return
+  }
+  const controller = new AbortController()
+  readerRestoreRequest = controller
+  restoringReader.value = true
+  onCleanup(() => controller.abort())
+  try {
+    const restored = await Promise.all([...entries].map(async ([id, number]) => {
+      const response = await fetch('/api/scores/' + encodeURIComponent(id), { signal: controller.signal })
+      if ([404, 413, 422].includes(response.status)) return null
+      if (!response.ok) throw new Error('Could not reopen the Reader workspace.')
+      const score = await response.json()
+      return scoreTab(score, Number.isSafeInteger(number) && number > 0 ? number : 1)
+    }))
+    if (controller.signal.aborted || route.value !== path || account.value?.id !== owner) return
+    tabs.value = restored.filter(Boolean)
+    const active = tabs.value.find(tab => tab.id === saved.active) ?? tabs.value.at(-1)
+    if (active) activate(active)
+    readerWorkspaceOwner = owner
+    lastReaderWorkspace = JSON.stringify(saved)
+    saveReaderWorkspace()
+  } catch (error) {
+    if (!controller.signal.aborted) problem.value = error.message
+  } finally {
+    if (readerRestoreRequest === controller) {
+      readerRestoreRequest = null
+      restoringReader.value = false
+    }
+  }
+}, { flush: 'post' })
+
+function addTab(score, showMelody = false) {
+  readerRestoreRequest?.abort()
+  readerWorkspaceOwner = account.value?.id
+  tabs.value.push(scoreTab(score))
   activate(tabs.value.at(-1), showMelody)
 }
 
 async function openScore(id, showMelody = false) {
+  readerRestoreRequest?.abort()
   if (!ready.value) {
     pendingScore = { id, showMelody }
     return
@@ -864,6 +956,8 @@ function receive(event) {
         followPosition(true)
       } else if (last?.page > 1 && last.page <= pages.value) {
         void goToPage(last.page)
+      } else if (!current.value.agentPreview) {
+        current.value.readingPage = page.value
       }
       if (!scoreDuration.value) void loadScoreDuration()
       break
@@ -873,6 +967,7 @@ function receive(event) {
       page.value = event.data.page
       pages.value = event.data.pages
       spread.value = event.data.spread || 1
+      if (rendered.value && !current.value.lastPosition && !current.value.agentPreview) current.value.readingPage = page.value
       if (melodyRoute.value || audio.state.playing || audio.state.loading) break
       if (Number.isFinite(event.data.milliseconds)) {
         if (performance.value && !performance.value.timeline) break
@@ -894,6 +989,7 @@ function receive(event) {
       page.value = event.data.page
       pages.value = event.data.pages
       spread.value = event.data.spread || 1
+      if (rendered.value && !current.value.lastPosition && !current.value.agentPreview) current.value.readingPage = page.value
       break
     case 'scoreviewer:zoom':
       if (!melodyRoute.value) showZoom(event.data.zoom)
@@ -946,6 +1042,8 @@ onMounted(async () => {
   addEventListener('popstate', updateRoute)
   addEventListener('keydown', keydown)
   addEventListener('beforeunload', beforeUnload)
+  addEventListener('pagehide', saveReaderWorkspace)
+  document.addEventListener('visibilitychange', flushReaderWorkspace)
   document.addEventListener('fullscreenchange', fullscreenChanged)
   try { await refreshAccount() }
   catch (error) { homeSessionProblem.value = error.message }
@@ -957,6 +1055,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   clearTimeout(startupTimer)
   clearTimeout(zoomTimer)
+  clearTimeout(readerWorkspaceTimer)
+  readerRestoreRequest?.abort()
   recordingsRequest?.abort()
   performanceRequest?.abort()
   libraryRequest?.abort()
@@ -965,6 +1065,8 @@ onBeforeUnmount(() => {
   removeEventListener('popstate', updateRoute)
   removeEventListener('keydown', keydown)
   removeEventListener('beforeunload', beforeUnload)
+  removeEventListener('pagehide', saveReaderWorkspace)
+  document.removeEventListener('visibilitychange', flushReaderWorkspace)
   document.removeEventListener('fullscreenchange', fullscreenChanged)
   audio.dispose()
 })
@@ -1059,8 +1161,8 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="!current" class="reader-empty">
           <span class="empty-icon"><BookOpen :size="33" :stroke-width="1.5" /></span>
-          <h1>{{ starting ? 'Starting the reader…' : 'Open a score' }}</h1>
-        <div v-if="!starting" class="empty-actions"><a class="primary" href="/library" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Browse library</a><button class="secondary" :disabled="!ready" type="button" @click="filePicker.click()"><FilePlus :size="17" /> Open file</button></div>
+          <h1>{{ starting ? 'Starting the reader…' : restoringReader ? 'Reopening scores…' : 'Open a score' }}</h1>
+        <div v-if="!starting && !restoringReader" class="empty-actions"><a class="primary" href="/library" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Browse library</a><button class="secondary" :disabled="!ready" type="button" @click="filePicker.click()"><FilePlus :size="17" /> Open file</button></div>
         </div>
         <Transition><output v-if="!melodyRoute && zoomIndicator !== null" class="zoom-indicator" aria-live="polite">{{ zoomIndicator }}%</output></Transition>
 

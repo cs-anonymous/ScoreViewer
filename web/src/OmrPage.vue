@@ -116,6 +116,10 @@ function timeLabel(value) {
   return value && !Number.isNaN(date.getTime()) ? dateFormat.format(date) : ''
 }
 
+function projectTitle(project) {
+  return project.score_title || project.title || project.filename
+}
+
 function syncSource() {
   if (!page.value || !previewReady.value || agentPreview.value) return
   const current = editor.value?.contentWindow?.ScoreViewer?.getText()
@@ -593,7 +597,7 @@ function openExport() {
   while (ready(pages[end])) end++
   exportRange.value = { start_page: start, end_page: end }
   metadata.value = {
-    title: task.value.score_title || task.value.title || task.value.filename.replace(/\.[^.]+$/, ''),
+    title: projectTitle(task.value),
     composer: task.value.score_composer || task.value.composer || '',
     style: task.value.style || '',
   }
@@ -612,6 +616,7 @@ async function exportScore() {
     task.value.library_id = result.id
     exportDialog.value.close()
     exportNotice.value = 'Exported to Library.'
+    void refresh(true)
   } catch (error) {
     if (url === taskUrl.value) exportProblem.value = error.message
   } finally {
@@ -679,7 +684,8 @@ onBeforeUnmount(() => {
             <a :href="'/omr/' + item.id" class="omr-task-link" @click.exact.prevent="emit('navigate', '/omr/' + item.id)">
               <span class="omr-file-icon"><FileMusic :size="20" :stroke-width="1.6" /></span>
               <span class="omr-task-name">
-                <strong>{{ item.filename }}</strong>
+                <strong>{{ projectTitle(item) }}</strong>
+                <small><template v-if="item.score_composer || item.composer">{{ item.score_composer || item.composer }} · </template>{{ item.filename }}</small>
                 <small>{{ timeLabel(item.created_at) }}<template v-if="item.total_pages"> · <template v-if="item.status === 'running'">{{ item.completed_pages }} / </template>{{ item.total_pages }} {{ item.total_pages === 1 ? 'page' : 'pages' }}</template></small>
               </span>
               <span class="omr-status" :data-status="item.status">{{ item.library_id ? 'In Library' : statuses[item.status] }}</span>
@@ -699,8 +705,10 @@ onBeforeUnmount(() => {
     <template v-if="task">
       <header class="omr-review-heading">
         <div>
-          <h1>{{ task.filename }}</h1>
+          <h1>{{ projectTitle(task) }}</h1>
           <div class="omr-review-meta">
+            <span v-if="task.score_composer || task.composer">{{ task.score_composer || task.composer }}</span>
+            <span>{{ task.filename }}</span>
             <span class="omr-status" :data-status="task.status">{{ statuses[task.status] }}</span>
             <span v-if="task.total_pages">{{ task.completed_pages }} / {{ task.total_pages }} pages processed</span>
             <span v-if="reviewedCount">{{ reviewedCount }} reviewed</span>
@@ -834,7 +842,7 @@ onBeforeUnmount(() => {
           :commit-suggestion="commitPageSuggestion" @response="refresh(true)" @select-page="selectPage" />
       </template>
 
-      <VersionHistory ref="versionHistory" :key="taskId" :endpoint="taskUrl + '/history'" :title="task.title" paged
+      <VersionHistory ref="versionHistory" :key="taskId" :endpoint="taskUrl + '/history'" :title="projectTitle(task)" paged
         :restore="restoreProjectVersion" :restore-disabled="projectDirty || Boolean(pendingAction || projectReview || agentPreview) || running"
         empty-message="History appears after recognition or the first saved correction." />
 

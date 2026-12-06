@@ -22,8 +22,8 @@ export function useAccount() {
   })
   let settingsQueue = Promise.resolve()
 
-  async function accountRequest(path = '', method = 'GET', data) {
-    const options = { method }
+  async function accountRequest(path = '', method = 'GET', data, keepalive = false) {
+    const options = { method, keepalive }
     if (data instanceof FormData) options.body = data
     else if (data) {
       options.headers = { 'Content-Type': 'application/json' }
@@ -52,12 +52,12 @@ export function useAccount() {
     applyAccount(await accountRequest('/' + action, 'POST', data))
   }
 
-  async function saveSettings(section, settings) {
+  async function saveSettings(section, settings, { keepalive = false } = {}) {
     const owner = account.value?.id
     if (!owner) throw new Error('Sign in again to save your settings.')
     pageSettings.value = { ...pageSettings.value, [section]: { ...pageSettings.value[section], ...settings } }
     const saved = settingsQueue.then(() =>
-      account.value?.id === owner ? accountRequest('/settings/' + section, 'PATCH', settings) : null)
+      account.value?.id === owner ? accountRequest('/settings/' + section, 'PATCH', settings, keepalive) : null)
     settingsQueue = saved.catch(() => {})
     await saved
   }

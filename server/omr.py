@@ -33,6 +33,7 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_KERN_BYTES = 4 * 1024 * 1024
 ADAPTER = Path(__file__).resolve().parents[1] / '_includes/scripts/scoreviewer-transcoda.js'
 KEY = re.compile(r'[0-9a-f]{32}')
+SCORE_REFERENCE = re.compile(r'^!!!(OTL|COM):[ \t]*(.*)$', re.MULTILINE)
 TITLE = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
 LABEL = Annotated[str, StringConstraints(strip_whitespace=True, max_length=250)]
 
@@ -212,11 +213,25 @@ class OmrJobs:
         return page
 
     @staticmethod
-    def summary(job, pages):
+    def summary(db, job, pages):
         info = dict(job)
         info.pop('owner')
+        header = {}
+        for row in db.execute("""
+            SELECT COALESCE(draft, generated) AS text FROM pages
+            WHERE job = ? AND status = 'ready'
+              AND (instr(COALESCE(draft, generated), '!!!OTL:') OR instr(COALESCE(draft, generated), '!!!COM:'))
+            ORDER BY number
+        """, (job['id'],)):
+            for label, value in SCORE_REFERENCE.findall(row['text'].lstrip('\ufeff')):
+                if title := value.strip():
+                    header.setdefault(label, title[:250])
+            if len(header) == 2:
+                break
         return {
             **info,
+            'score_title': header.get('OTL'),
+            'score_composer': header.get('COM'),
             'total_pages': len(pages),
             'completed_pages': sum(page['status'] in ('ready', 'failed') for page in pages),
             'ready_pages': sum(bool(page['has_text']) for page in pages),
@@ -233,7 +248,7 @@ class OmrJobs:
         with self.database() as db:
             jobs = db.execute('SELECT * FROM jobs WHERE owner = ? ORDER BY created_at DESC',
                               (self.owner_for(request),)).fetchall()
-            return [self.summary(job, self.page_list(db, job['id'])) for job in jobs]
+            return [self.summary(db, job, self.page_list(db, job['id'])) for job in jobs]
 
     def detail(self, key: str, request: Request):
         return self.job_details(key, self.owner_for(request))
@@ -242,14 +257,7 @@ class OmrJobs:
         with self.database() as db:
             job = self.find_job(db, key, owner)
             pages = self.page_list(db, key)
-            header = {}
-            for row in db.execute('SELECT COALESCE(draft, generated) AS text FROM pages WHERE job=? AND status=\'ready\' ORDER BY number', (key,)):
-                for label, value in re.findall(r'^!!!(OTL|COM):[ \t]*(.+)$', row['text'] or '', re.MULTILINE):
-                    header.setdefault(label, value.strip()[:250])
-                if len(header) == 2:
-                    break
-            return {**self.summary(job, pages), 'assistant_available': available(),
-                    'score_title': header.get('OTL'), 'score_composer': header.get('COM'),
+            return {**self.summary(db, job, pages), 'assistant_available': available(),
                     'project_review': self.reviews.summary(db, key),
                     'pages': [
                 {**dict(page), 'reviewed': bool(page['reviewed']), 'has_text': bool(page['has_text'])}
