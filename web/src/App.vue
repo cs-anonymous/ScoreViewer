@@ -35,8 +35,6 @@ const annotationEditor = ref(null)
 const annotationsOpen = ref(false)
 const annotationComposer = ref(null)
 const annotationChatOpen = ref(false)
-const kernSourceWidth = ref(0)
-const annotationSourceView = ref('annotations')
 const versionHistory = ref(null)
 const workspace = ref(null)
 const omr = ref(null)
@@ -114,11 +112,10 @@ const {
 const preferences = computed(() => ({ ...READER_DEFAULTS, ...pageSettings.value.reader }))
 const rate = ref(globalSettings.value.rate)
 const current = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
-const annotationsPane = computed(() => !melodyRoute.value && !focus.value && annotationsOpen.value &&
-  annotationSourceView.value === 'annotations' && current.value && !current.value.agentPreview)
-const kernPane = computed(() => !melodyRoute.value && current.value && Boolean(current.value.agentPreview ||
-  (!focus.value && (annotationsOpen.value ? annotationSourceView.value === 'kern' :
-    current.value.agentSource || preferences.value.showSource))))
+const annotationsPane = computed(() => Boolean(!melodyRoute.value && !focus.value && annotationsOpen.value &&
+  current.value && !current.value.agentPreview))
+const kernPane = computed(() => Boolean(!melodyRoute.value && current.value && (current.value.agentPreview ||
+  (!focus.value && !annotationsPane.value && (current.value.agentSource || preferences.value.showSource)))))
 watch(() => current.value?.key, () => { annotationChatOpen.value = false })
 
 const readerWorkspace = computed(() => {
@@ -197,8 +194,7 @@ function bridge() {
 
 function applyPreferences() {
   if (ready.value && reader.value && !melodyRoute.value) bridge()?.setOptions?.({
-    showSource: Boolean(kernPane.value),
-    sourceFooter: Boolean(kernPane.value),
+    showSource: kernPane.value,
     compactSource: preferences.value.compactSource,
     breaks: preferences.value.breaks, zoom: preferences.value.zoom,
     readingMode: preferences.value.readingMode, pagesPerRow: preferences.value.pagesPerRow, paper: 'light',
@@ -420,30 +416,18 @@ function toggleMelody() {
   navigate(current.value?.id ? '/melody/' + current.value.id : '/melody')
 }
 
-function toggleSource() {
-  if (current.value?.agentPreview) return
-  if (annotationsOpen.value) {
-    annotationsOpen.value = false
-    if (annotationSourceView.value === 'annotations') setReader({ showSource: true })
-    else {
-      current.value.agentSource = false
-      setReader({ showSource: false })
-    }
-  } else if (current.value?.agentSource) {
-    current.value.agentSource = false
-    setReader({ showSource: false })
-    applyPreferences()
-  } else setReader({ showSource: !preferences.value.showSource })
+function toggleSource(show = !kernPane.value) {
+  if (!current.value || current.value.agentPreview) return
+  annotationsOpen.value = false
+  current.value.agentSource = false
+  setReader({ showSource: show })
 }
 
-function selectReaderSource(view) {
-  annotationSourceView.value = view
+function openAnnotations() {
+  if (!current.value || current.value.agentPreview) return
+  current.value.agentSource = false
+  if (preferences.value.showSource) setReader({ showSource: false })
   annotationsOpen.value = true
-}
-
-function toggleAnnotations() {
-  if (annotationsPane.value) annotationsOpen.value = false
-  else selectReaderSource('annotations')
 }
 
 function openAnnotationChat() {
@@ -1011,9 +995,6 @@ function receive(event) {
         resetPlayback()
       }
       break
-    case 'scoreviewer:source-width':
-      kernSourceWidth.value = event.data.width
-      break
     case 'scoreviewer:annotation-pick':
       annotationEditor.value?.pick(event.data.ids, event.data.toggle)
       break
@@ -1176,11 +1157,14 @@ onBeforeUnmount(() => {
           <BookOpen v-if="melodyRoute" :size="18" /><AudioLines v-else :size="18" /><span>{{ melodyRoute ? 'Score' : 'Melody' }}</span>
         </button>
         <template v-if="reader && current">
-          <button v-if="!melodyRoute" type="button" class="icon-button" :aria-pressed="Boolean(kernPane)" title="Toggle source" aria-label="Toggle source" @click="toggleSource"><CodeXml :size="19" /></button>
+          <button v-if="!melodyRoute" type="button" class="icon-button" :aria-pressed="kernPane" aria-label="Kern editor"
+            :title="kernPane ? 'Hide Kern editor' : 'Show Kern editor'" :disabled="Boolean(current.agentPreview)"
+            @click="toggleSource()"><CodeXml :size="19" /></button>
           <button type="button" class="icon-button" title="Fullscreen" aria-label="Fullscreen" @click="toggleFullscreen"><Maximize :size="17" /></button>
           <template v-if="!melodyRoute">
-            <button type="button" class="icon-button" title="Annotations" aria-label="Annotations" :aria-pressed="Boolean(annotationsPane)"
-              :disabled="Boolean(current.agentPreview)" @click="toggleAnnotations"><SquarePen :size="18" /></button>
+            <button type="button" class="icon-button" aria-label="Annotations" :aria-pressed="annotationsPane"
+              :title="annotationsPane ? 'Close annotations panel' : 'Open annotations panel'" :disabled="Boolean(current.agentPreview)"
+              @click="annotationsPane ? annotationsOpen = false : openAnnotations()"><SquarePen :size="18" /></button>
             <button type="button" class="icon-button score-shortcut" title="Edit tags" aria-label="Edit tags" :disabled="Boolean(current.agentPreview)" @click="editTags"><Tag :size="18" /></button>
             <button type="button" class="icon-button score-shortcut" :aria-label="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" :title="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" @click="setReader({ readingMode: preferences.readingMode === 'scroll' ? 'page' : 'scroll' })">
               <Columns2 v-if="preferences.readingMode === 'scroll'" :size="17" /><Rows2 v-else :size="17" />
@@ -1196,14 +1180,14 @@ onBeforeUnmount(() => {
           </template>
         </SettingsDropdown>
         <a class="icon-button" href="/account" aria-label="Account settings" :aria-current="accountRoute ? 'page' : undefined"
-          :title="account.displayName || account.username" @click.prevent="navigate('/account')"><UserRound :size="19" /></a>
+          title="Account settings" @click.prevent="navigate('/account')"><UserRound :size="19" /></a>
       </div>
       <input ref="filePicker" type="file" hidden accept=".krn,.kern,.hum,.thum" @change="importFile" />
     </header>
 
     <div v-if="problem || feedback" class="notice" :class="{ warning: problem }" :role="problem ? 'alert' : 'status'">
       <span>{{ problem || feedback }}</span>
-      <button type="button" class="icon-button" aria-label="Dismiss message" @click="problem = ''; feedback = ''"><X :size="17" /></button>
+      <button type="button" class="icon-button" title="Dismiss message" aria-label="Dismiss message" @click="problem = ''; feedback = ''"><X :size="17" /></button>
     </div>
 
     <AccountPage v-if="accountRoute" :user="account" :page-settings="pageSettings" :global-settings="globalSettings" :font-info="fontInfo"
@@ -1225,20 +1209,14 @@ onBeforeUnmount(() => {
     <main v-show="reader" class="reader">
       <div v-if="current && ((!melodyRoute && renderProblem) || audio.state.error)" class="notice warning" role="alert">
         <span>{{ audio.state.error || renderProblem }}</span>
-        <button v-if="!melodyRoute && renderProblem && !preferences.showSource" class="text-button" type="button" @click="setReader({ showSource: true })">Open source</button>
+        <button v-if="!melodyRoute && renderProblem && !kernPane" class="text-button" type="button" @click="toggleSource(true)">Open source</button>
       </div>
 
-      <div class="score-stage" :class="{ 'empty-stage': !current, 'melody-mode': melodyRoute, 'annotation-split': annotationsPane }"
-        :style="kernSourceWidth ? { '--kern-source-width': kernSourceWidth + 'px' } : undefined">
+      <div class="score-stage" :class="{ 'empty-stage': !current, 'melody-mode': melodyRoute, 'annotation-split': annotationsPane }">
         <ReaderAnnotations v-if="current && !melodyRoute" :key="current.key" ref="annotationEditor"
           :score="current" :viewer="ready ? bridge() : null" :rendered="rendered" :current-page="page"
-          :open="Boolean(annotationsPane)" :source-view="annotationSourceView" :composer="annotationComposer"
-          :blocked="current.dirty || Boolean(current.agentPreview)" @inspect-group="selectReaderSource('annotations')" />
-        <nav v-if="annotationsPane || kernPane" class="annotation-source-tabs" aria-label="Score source view">
-          <button type="button" class="text-button" :aria-pressed="Boolean(kernPane)" @click="selectReaderSource('kern')">Kern</button>
-          <button type="button" class="text-button" :aria-pressed="Boolean(annotationsPane)"
-            :disabled="Boolean(current.agentPreview)" @click="selectReaderSource('annotations')">Annotation</button>
-        </nav>
+          :open="annotationsPane" :composer="annotationComposer"
+          :blocked="current.dirty || Boolean(current.agentPreview)" @inspect-group="openAnnotations" />
         <iframe ref="editor" class="reader-engine" :class="{ 'reader-engine-background': melodyRoute }"
           src="/vhv/?scoreviewer=1&workspace=reader" title="Humdrum score editor" allow="autoplay" :aria-hidden="!current || melodyRoute" :tabindex="melodyRoute ? -1 : undefined" />
         <div v-if="melodyRoute && current" class="melody-workspace">
@@ -1251,9 +1229,9 @@ onBeforeUnmount(() => {
             <button type="button" class="tab-label" :aria-current="activeKey === tab.key ? 'true' : undefined" :title="tab.title" @click="activate(tab, melodyRoute)">
               <Music2 :size="14" /><span>{{ tab.title }}</span><span v-if="tab.dirty" class="unsaved-dot" title="Unsaved changes"><span class="sr-only">Unsaved changes</span></span>
             </button>
-            <button class="tab-close icon-button" type="button" :aria-label="'Close ' + tab.title" @click="closeTab(tab)"><X :size="15" /></button>
+            <button class="tab-close icon-button" type="button" :title="'Close ' + tab.title" :aria-label="'Close ' + tab.title" @click="closeTab(tab)"><X :size="15" /></button>
           </div>
-          <a class="icon-button add-tab" href="/library" title="Open a score" aria-label="Open another score" @click.prevent="navigate('/library')"><Plus :size="18" /></a>
+          <a class="icon-button add-tab" href="/library" title="Open another score" aria-label="Open another score" @click.prevent="navigate('/library')"><Plus :size="18" /></a>
         </div>
         <div v-if="!current" class="reader-empty">
           <span class="empty-icon"><BookOpen :size="33" :stroke-width="1.5" /></span>
@@ -1301,7 +1279,7 @@ onBeforeUnmount(() => {
     <dialog ref="recordingsDialog" class="recordings-dialog" aria-label="Choose recording">
       <div class="recordings-heading">
         <h2>Recordings</h2>
-        <button class="icon-button" type="button" aria-label="Close recordings" @click="recordingsDialog.close()"><X :size="18" /></button>
+        <button class="icon-button" type="button" title="Close recordings" aria-label="Close recordings" @click="recordingsDialog.close()"><X :size="18" /></button>
       </div>
       <div v-if="route === '/reader' && current" class="recording-synthesis">
         <button type="button" class="secondary" :disabled="!rendered || busy || Boolean(synthesis) || Boolean(current.agentPreview)"

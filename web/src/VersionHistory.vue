@@ -144,7 +144,7 @@ defineExpose({ open })
   <dialog ref="dialog" class="history-dialog" aria-label="Version history" @cancel="restoring && $event.preventDefault()">
     <header class="history-heading">
       <div><h2><History :size="19" /> Version history</h2><p>{{ title }}</p></div>
-      <button type="button" class="icon-button" aria-label="Close history" :disabled="restoring" @click="close"><X :size="18" /></button>
+      <button type="button" class="icon-button" title="Close history" aria-label="Close history" :disabled="restoring" @click="close"><X :size="18" /></button>
     </header>
     <p v-if="problem" class="history-message history-error" role="alert">{{ problem }}</p>
     <p v-if="loading" class="history-message" role="status">Loading history…</p>

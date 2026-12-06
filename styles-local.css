@@ -134,24 +134,20 @@ body.scoreviewer-embedded,
 	left: 0 !important;
 }
 
-.scoreviewer-source-footer #input {
-	bottom: 38px;
-}
-
 @media (max-width: 720px) {
-	.scoreviewer-source-footer {
+	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr) {
 		--kern-narrow-width: min(var(--kern-splitter-width, 400px), 56vw);
 	}
 
-	.scoreviewer-source-footer #input {
+	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr) #input {
 		width: var(--kern-narrow-width) !important;
 	}
 
-	.scoreviewer-source-footer #splitter {
+	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr) #splitter {
 		left: var(--kern-narrow-width) !important;
 	}
 
-	.scoreviewer-source-footer #output-container {
+	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr) #output-container {
 		left: calc(var(--kern-narrow-width) + 15px) !important;
 	}
 }

@@ -268,23 +268,14 @@ dialog p[role=alert] { color: #853b20; }
   .reader-app .top-actions { max-width: 46vw; flex-wrap: wrap; justify-content: flex-end; }
 }
 
-.annotation-source-tabs {
-  position: absolute; z-index: 3; bottom: 0; left: 0; height: 38px;
-  width: min(var(--kern-source-width, 400px), 100%); display: flex; align-items: center; gap: .3rem;
-  padding: .2rem .55rem; border-top: 1px solid var(--line); background: #f8fafd;
-}
-.annotation-source-tabs button { padding: .2rem .45rem; border-radius: 5px; }
-.annotation-source-tabs [aria-pressed=true], .annotation-panel [aria-pressed=true] {
-  color: var(--brand); background: var(--pale);
-}
+.annotation-panel [aria-pressed=true] { color: var(--brand); background: var(--pale); }
 .annotation-split {
   --annotation-pane-width: clamp(16rem, 30vw, 23rem);
   display: grid; grid-template-columns: var(--annotation-pane-width) minmax(0, 1fr);
 }
 .annotation-split > .tab-strip { left: var(--annotation-pane-width); }
-.annotation-split > .annotation-source-tabs { width: var(--annotation-pane-width); border-right: 1px solid var(--line); }
 .annotation-panel {
-  overflow: auto; min-height: 0; min-width: 0; margin-bottom: 38px; padding: .75rem; border-right: 1px solid var(--line);
+  overflow: auto; min-height: 0; min-width: 0; padding: .75rem; border-right: 1px solid var(--line);
   background: #f8fafd; font-size: .85rem;
 }
 .annotation-panel-heading, .annotation-actions {
@@ -304,6 +295,11 @@ dialog p[role=alert] { color: #853b20; }
 .annotation-fields textarea { width: 100%; resize: vertical; }
 .annotation-fields input[type=number] { width: 5.2rem; }
 .annotation-fields details > label { margin-block: .3rem; }
+.annotation-tools > summary { cursor: pointer; font-weight: 650; padding-block: .2rem; }
+.annotation-tools > summary svg { vertical-align: text-bottom; }
+.annotation-tools[open] > summary { margin-bottom: .35rem; }
+.annotation-tsv-section { display: grid; gap: .35rem; }
+.annotation-tsv-section > span { font-weight: 650; }
 .annotation-tsv {
   width: 100%; min-height: 14rem; height: 53dvh; resize: vertical; padding: .55rem; border: 1px solid var(--line);
   border-radius: 7px; font: .78rem/1.55 monospace; white-space: pre; overflow: auto; tab-size: 5; color: #23334a;
@@ -328,10 +324,6 @@ dialog p[role=alert] { color: #853b20; }
     grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, var(--annotation-pane-height)) minmax(0, 1fr);
   }
   .annotation-split > .tab-strip { left: .35rem; top: calc(var(--annotation-pane-height) + .28rem); }
-  .annotation-split > .annotation-source-tabs {
-    width: 100%; bottom: auto; top: calc(var(--annotation-pane-height) - 38px);
-    border-right: 0; border-bottom: 1px solid var(--line);
-  }
   .annotation-panel { border-right: 0; }
   .annotation-tsv { min-height: 9rem; height: 17dvh; }
 }

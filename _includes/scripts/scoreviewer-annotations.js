@@ -178,7 +178,7 @@ function connectReaderAnnotations() {
     if (!readerAnnotationView.editing) return;
     if (ignoreClick) { ignoreClick = false; return; }
     const group = event.target.closest("[data-group]");
-    const element = hit(event);
+    const element = readerAnnotationView.tool ? hit(event) : null;
     if (!group && !element) return;
     event.preventDefault();
     event.stopImmediatePropagation();

@@ -199,7 +199,7 @@ watch(() => props.review && [props.review.status, ...props.review.pages.map(page
     <section v-if="visible" id="omr-chat-panel" class="omr-chat-panel" :aria-label="label">
       <header>
         <div><h2>{{ label }}</h2><p v-if="guidance">{{ guidance }}</p></div>
-        <button type="button" class="icon-button" aria-label="Close assistant" @click="visible = false"><X :size="18" /></button>
+        <button type="button" class="icon-button" title="Close assistant" aria-label="Close assistant" @click="visible = false"><X :size="18" /></button>
       </header>
       <div ref="transcript" class="omr-chat-history" role="log" aria-label="Review conversation">
         <p v-for="message in messages" :key="message.id" :data-role="message.role"><button
@@ -240,7 +240,7 @@ watch(() => props.review && [props.review.status, ...props.review.pages.map(page
       </form>
     </section>
     <p v-if="problem" role="alert" class="omr-chat-error">{{ problem }}</p>
-    <button type="button" class="omr-chat-launcher" :aria-label="label" :aria-expanded="visible"
+    <button type="button" class="omr-chat-launcher" :title="(visible ? 'Close ' : 'Open ') + label" :aria-label="label" :aria-expanded="visible"
       @click="visible ? visible = false : open()"><MessageCircle :size="23" /></button>
   </aside>
 </template>

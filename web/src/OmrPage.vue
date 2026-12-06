@@ -819,7 +819,7 @@ onBeforeUnmount(() => {
 
       <template v-if="task.total_pages">
         <nav class="omr-pages" aria-label="Original pages">
-          <button type="button" class="icon-button" aria-label="Previous page" :disabled="selectedPage === 1 || Boolean(pendingAction)" @click="selectPage(selectedPage - 1)"><ChevronLeft :size="18" /></button>
+          <button type="button" class="icon-button" title="Previous page" aria-label="Previous page" :disabled="selectedPage === 1 || Boolean(pendingAction)" @click="selectPage(selectedPage - 1)"><ChevronLeft :size="18" /></button>
           <div class="omr-page-list">
             <button v-for="item in task.pages" :key="item.number" type="button" class="omr-page" :data-page-color="pageColor(item)"
               :aria-label="'Page ' + item.number + ', ' + (pageColor(item) === 'changed' ? 'Changes available' : (projectPageLabels[projectPages.get(item.number)?.status] || (item.reviewed ? 'reviewed' : statuses[item.status]) || item.status))"
@@ -827,7 +827,7 @@ onBeforeUnmount(() => {
               {{ item.number }}<i aria-hidden="true"></i>
             </button>
           </div>
-          <button type="button" class="icon-button" aria-label="Next page" :disabled="selectedPage === task.total_pages || Boolean(pendingAction)" @click="selectPage(selectedPage + 1)"><ChevronRight :size="18" /></button>
+          <button type="button" class="icon-button" title="Next page" aria-label="Next page" :disabled="selectedPage === task.total_pages || Boolean(pendingAction)" @click="selectPage(selectedPage + 1)"><ChevronRight :size="18" /></button>
         </nav>
 
         <section v-if="proofreadingNote" class="omr-review-note omr-page-note" aria-label="Page proofreading notes">

@@ -30,7 +30,7 @@ const emit = defineEmits(['toggle', 'recordings', 'rate', 'seek'])
       </button>
       <PlaybackSpeed :rate="rate" @rate="emit('rate', $event)" />
       <button type="button" class="icon-button recording-button" :class="{ 'has-recording': recording }"
-        :title="recording || 'Score MIDI'" :disabled="recordingsDisabled" aria-label="Choose recording" @click="emit('recordings')">
+        :title="'Choose recording · ' + (recording || 'Score MIDI')" :disabled="recordingsDisabled" aria-label="Choose recording" @click="emit('recordings')">
         <Headphones :size="17" />
       </button>
       <slot />

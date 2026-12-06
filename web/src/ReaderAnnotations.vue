@@ -5,7 +5,7 @@ import { ANNOTATION_TYPES as types, byScoreOrder, formatAnnotationTsv as format,
 
 const props = defineProps({
   score: Object, viewer: Object, rendered: Boolean, blocked: Boolean,
-  open: Boolean, sourceView: String, currentPage: Number, composer: Object,
+  open: Boolean, currentPage: Number, composer: Object,
 })
 const emit = defineEmits(['inspect-group'])
 const layer = shallowRef(null)
@@ -29,7 +29,7 @@ const circle = ref(true)
 const label = ref('')
 const role = ref('text')
 const placement = ref('above')
-const mode = ref('tools')
+const toolsOpen = ref(true)
 const from = ref(1)
 const pageFrom = ref(1)
 const pageThrough = ref(1)
@@ -84,16 +84,16 @@ function setOverlay() {
     view.setAnnotations?.()
     return
   }
-  const editing = props.open && props.sourceView === 'annotations' && canEdit.value && !syntax.value
+  const editing = props.open && canEdit.value && !syntax.value
   const suggested = proposals.value.filter(group => !excluded.value.includes(group.id) &&
     (!filter.value || group.type === filter.value)).map(group => ({ ...group, preview: true }))
   view.setAnnotations?.({
     groups: visible.value ? [...filteredGroups.value, ...suggested] : [],
-    selected: editing ? selection.value.map(id => ({ id })) : [],
-    targets: layer.value.targets, tool: tool.value, editing,
+    selected: editing && toolsOpen.value ? selection.value.map(id => ({ id })) : [],
+    targets: layer.value.targets, tool: toolsOpen.value ? tool.value : null, editing,
   })
 }
-watch([() => props.viewer, () => props.rendered, () => props.blocked, () => props.open, () => props.sourceView,
+watch([() => props.viewer, () => props.rendered, () => props.blocked, () => props.open, toolsOpen,
   filteredGroups, visible, proposals, excluded, selection, tool, syntax, canEdit], setOverlay, { deep: true, flush: 'post' })
 
 function rememberDraft() {
@@ -202,7 +202,7 @@ function setTool(value) {
 }
 
 function pick(ids, toggle) {
-  if (!props.open || !canEdit.value || syntax.value) return
+  if (!props.open || !toolsOpen.value || !canEdit.value || syntax.value) return
   const accepted = ids.filter(id => {
     const target = layer.value.targets[id]
     return target && (tool.value === 'text' || target.kind === 'note')
@@ -487,7 +487,7 @@ defineExpose({ pick, selectGroup, openAssistant, progress })
 </script>
 
 <template>
-  <section v-show="open && sourceView === 'annotations'" class="annotation-panel" aria-label="Score annotations" @keydown="handleShortcut">
+  <section v-show="open" class="annotation-panel" aria-label="Score annotations" @keydown="handleShortcut">
     <div class="annotation-panel-heading">
       <strong>Annotations</strong>
       <div class="annotation-actions">
@@ -507,26 +507,13 @@ defineExpose({ pick, selectGroup, openAssistant, progress })
         <label><input v-model="visible" type="checkbox" /> Show annotations</label>
         <label>Filter <select v-model="filter"><option value="">All types</option><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
       </div>
-      <div class="annotation-actions" aria-label="Annotation editing mode">
-        <button class="secondary" type="button" :aria-pressed="mode === 'tools'" @click="mode = 'tools'"><Pencil :size="14" /> Tools</button>
-        <button class="secondary" type="button" :aria-pressed="mode === 'tsv'" @click="mode = 'tsv'">TSV editor</button>
-
-      </div>
       <div v-if="imported" class="annotation-fields">
         <strong>Review imported groups</strong>
         <label v-for="item in imported" :key="item.group.id"><input v-model="useImported" type="checkbox" :value="item.group.id" /> {{ item.conflict ? 'Replace' : 'Add' }} {{ item.group.id }} · Page {{ item.group.page }}</label>
         <div class="annotation-actions"><button class="primary" type="button" @click="applyImport">Import selected</button><button class="secondary" type="button" @click="imported = null">Cancel</button></div>
       </div>
-      <div v-if="syntax" role="alert">
-        <p>{{ syntax }}</p>
-        <button v-if="syntax.includes('belongs to page')" class="text-button" type="button" @click="repairPages">Split by page</button>
-        <button class="text-button" type="button" @click="changeGroups(groups)">Restore last valid TSV</button>
-      </div>
-
-      <textarea v-if="mode === 'tsv'" class="annotation-tsv" spellcheck="false" aria-label="Annotation TSV" :value="raw" :readonly="!canEdit"
-        @input="updateTsv($event.target.value)" @keydown="editTsvKey" />
-
-      <template v-else>
+      <details class="annotation-tools" :open="toolsOpen" @toggle="toolsOpen = $event.target.open">
+        <summary><Pencil :size="14" /> Tools</summary>
         <fieldset :disabled="!canEdit || Boolean(syntax)" class="annotation-fields">
           <label>Tool <select :value="tool" @change="setTool($event.target.value)"><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
           <label>Group color <input v-model="color" type="color" /></label>
@@ -560,12 +547,23 @@ defineExpose({ pick, selectGroup, openAssistant, progress })
             <button v-if="selection.length" class="text-button" type="button" @click="selection = []">Clear selection</button>
           </div>
         </fieldset>
-      </template>
+      </details>
+
+      <label class="annotation-tsv-section">
+        <span>TSV editor</span>
+        <textarea class="annotation-tsv" spellcheck="false" aria-label="Annotation TSV" :value="raw" :readonly="!canEdit"
+          @input="updateTsv($event.target.value)" @keydown="editTsvKey" />
+      </label>
+      <div v-if="syntax" role="alert">
+        <p>{{ syntax }}</p>
+        <button v-if="syntax.includes('belongs to page')" class="text-button" type="button" @click="repairPages">Split by page</button>
+        <button class="text-button" type="button" @click="changeGroups(groups)">Restore last valid TSV</button>
+      </div>
 
       <section v-if="activeGroup" class="annotation-fields" aria-label="Annotation group details">
         <div class="annotation-panel-heading">
           <strong>{{ types[activeGroup.type].label }} · Page {{ activeGroup.page }}</strong>
-          <button class="icon-button" type="button" aria-label="Close group details" @click="selectedGroup = ''"><X :size="14" /></button>
+          <button class="icon-button" type="button" title="Close group details" aria-label="Close group details" @click="selectedGroup = ''"><X :size="14" /></button>
         </div>
         <small>{{ activeGroup.source === 'assistant' ? 'MuseAgent' : 'Manual' }}<template v-if="activeGroup.updated_at"> · {{ new Date(activeGroup.updated_at).toLocaleString() }}</template></small>
         <label>Color <input type="color" :value="activeGroup.color" :disabled="!canEdit || Boolean(syntax)" @input="updateGroup(activeGroup.id, {color: $event.target.value})" /></label>
@@ -601,13 +599,14 @@ defineExpose({ pick, selectGroup, openAssistant, progress })
           <button class="text-button" type="button" :disabled="!canEdit || Boolean(syntax)" @click="deleteGroup(activeGroup.id)">Delete group</button></div>
       </section>
 
-      <ul v-if="filteredGroups.length && mode !== 'tsv'" class="annotation-groups" aria-label="Annotation groups">
+      <ul v-if="filteredGroups.length" class="annotation-groups" aria-label="Annotation groups">
         <li v-for="group in filteredGroups" :key="group.id">
           <button type="button" class="tree-row" :aria-pressed="selectedGroup === group.id" @click="selectGroup(group.id); locate(group)">
             <span class="annotation-swatch" :style="{background: group.color}"></span>{{ types[group.type].label }} · Page {{ group.page }} <span class="folder-count">{{ group.items.length }}</span>
           </button>
         </li>
       </ul>
+
     </div>
   </section>
   <Teleport v-if="composer" :to="composer">
