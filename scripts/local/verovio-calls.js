@@ -182,6 +182,10 @@ function verovioCalls() {
 		return {svg: this.renderPage(number), page: number, pages: this.pageCount};
 	};
 
+	this.annotationElementPage = function (id) {
+		return this.vrvToolkit.getPageWithElement(id);
+	};
+
 	this.scoreViewerTimemap = function () {
 		const toolkit = this.vrvToolkit;
 		const pageByMeasure = new Map();

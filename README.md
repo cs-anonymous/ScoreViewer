@@ -43,6 +43,12 @@ Open a Library score in Reader and click **Melody** to switch the current tab to
 
 The player starts with Score MIDI and uses the Reader's SoundFont and playback speed. Choose a linked performance to use its MIDI and alignment. MIDI without alignment is playable with a stationary score. The browser needs WebGL 2 for the 3D stage. [Melody project](https://github.com/cs-anonymous/melody)
 
+### Reader annotations
+
+Open **Annotations** in Reader to add fingerings, practice circles or accidentals, text and chord labels, melody traces, and boxes. Select score targets, choose a tool, and save the group. Groups are private to your account and use one color per page. Add a description in the group details to see it on hover.
+
+Use **Annotation TSV** to edit the same layer as text or to import and download it. **Save annotations** saves changes independently of the Kern score. In **MuseAgent**, pick notes or a measure range, choose the tasks, and select **Generate annotations**. Review the result on the score before applying the groups you want to keep.
+
 ## Accounts
 
 Register or sign in on the public home page with a username and password. Registration starts with your username as your display name. Open the account page from the account icon to edit your display name, set the default playback speed and SoundFont, and configure Reader, Melody, Library, and OMR. Each workspace also provides its own settings from the gear icon in the upper right. Settings, personal scores, and OMR tasks belong to the signed-in account. The built-in catalogue is shared.

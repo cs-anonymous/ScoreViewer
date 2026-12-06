@@ -220,6 +220,7 @@ watch(() => props.review && [props.review.status, ...props.review.pages.map(page
         <p v-else-if="!validRange">Choose a range from 1 to {{ totalPages }}.</p>
         <p v-else-if="projectScope && dirty">Save your edits before starting a project review.</p>
         <div class="omr-chat-actions">
+          <slot name="actions" :close="() => { visible = false }" />
           <button v-if="renderPerformance && state?.inspire_available" type="button" class="secondary"
             :disabled="synthesizing || !ready || busy || Boolean(preview)" @click="synthesize()">Synthesize with INSPIRE</button>
           <button type="submit" class="primary" :disabled="!canSend"><Send :size="16" /> Send</button>

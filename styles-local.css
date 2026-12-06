@@ -218,3 +218,13 @@ body.scoreviewer-embedded,
 	background-color: transparent;
 }
 
+
+.reader-annotations > g { pointer-events: none; }
+.reader-annotations > g > :is(text, rect, path, ellipse, circle) { pointer-events: visiblePainted; }
+.reader-annotations > .reader-annotation-selection > * { pointer-events: none; }
+.reader-annotation-preview { opacity: .72; }
+.scoreviewer-annotation-editing #output :is(.note, .chord, .rest, .reader-annotation-group) { cursor: pointer; }
+.reader-annotation-drag {
+  position: fixed; z-index: 100; pointer-events: none;
+  border: 1px solid #3b75e6; background: #3b75e63d;
+}

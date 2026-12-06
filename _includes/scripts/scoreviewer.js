@@ -168,6 +168,8 @@ function connectScoreViewer() {
       melodyScore = prepareMelodyScore(text, mode);
       return melodyScore;
     },
+    setAnnotations: options => { if (scoreViewportSourceSync) setReaderAnnotations(options); },
+    locateAnnotation: locateReaderAnnotation,
     getText: scoreViewerSourceText,
     getSourceText: () => EDITOR.getValue(),
     normalizeSource: normalizeScoreViewerSource,
@@ -190,6 +192,7 @@ function connectScoreViewer() {
     },
     open(text, {normalize = true} = {}) {
       clearScoreReview();
+      if (scoreViewportSourceSync) setReaderAnnotations();
       const source = normalize ? normalizeScoreViewerSource(text) : text;
       if (typeof midiPlayer_progress !== "undefined" && midiPlayer_progress) stop();
       FILEINFO = {};
@@ -343,51 +346,8 @@ if (scoreViewerEmbedded) {
   }, true);
 }
 
-function scoreViewerLayout(data) {
-  const value = /^!!!KERN-LAYOUT:[ \t]*(.*)$/m.exec(data)?.[1];
-  if (!value) return null;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
-}
-
 function applyScoreViewerLayout(options, data, breaks = scoreViewerOptions.breaks) {
-  if (scoreViewerEmbedded) {
-    Object.assign(options, {
-      scale: 40,
-      pageHeight: 2970,
-      pageWidth: 2100,
-      pageMarginTop: 35,
-      pageMarginRight: 35,
-      pageMarginBottom: 35,
-      pageMarginLeft: 35,
-      spacingStaff: 12,
-      spacingBraceGroup: 12,
-      spacingSystem: 8,
-      breaks: breaks === "source" ? "auto" : breaks,
-    });
-    if (scoreViewerOmr) options.header = "encoded";
-    if (breaks !== "source") return;
-  }
-  if (/^!!LO:PB(?=[:\s]|$)/m.test(data)) {
-    options.breaks = "encoded";
-    options.pageHeight = 2970;
-  } else if (/^!!LO:LB:g=original(?=\s|$)/m.test(data)) {
-    options.breaks = "line";
-    options.pageHeight = 2970;
-  }
-  const layout = scoreViewerLayout(data)?.layout;
-  if (!layout) return;
-  const layoutOptions = scoreViewerEmbedded
-    ? ["pageWidth", "pageHeight", "unit"]
-    : ["pageWidth", "pageHeight", "pageMarginTop", "pageMarginRight", "pageMarginBottom",
-      "pageMarginLeft", "unit", "spacingSystem", "spacingStaff", "spacingBraceGroup"];
-  for (const name of layoutOptions) {
-    if (Number.isFinite(layout[name]) && layout[name] >= 0) options[name] = layout[name];
-  }
-  options.adjustPageHeight = false;
+  configureScoreLayout(options, data, breaks, scoreViewerEmbedded, scoreViewerOmr);
 }
 
 async function prepareMelodyScore(text, mode = "pages") {

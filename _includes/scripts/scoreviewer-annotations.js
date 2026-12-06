@@ -1,0 +1,222 @@
+// Reader annotations use the engraving's source IDs and SVG coordinate space.
+const readerAnnotationView = { groups: [], selected: [], targets: {}, tool: "", editing: false };
+const readerAnnotationSelector = "g.note[id],g.chord[id],g.rest[id],g.mRest[id],g.measure[id]";
+
+function setReaderAnnotations(options = {}) {
+  Object.assign(readerAnnotationView, { groups: [], selected: [], targets: {}, tool: "", editing: false }, options);
+  document.body.classList.toggle("scoreviewer-annotation-editing", readerAnnotationView.editing);
+  drawReaderAnnotationPages();
+}
+
+function annotationElement(layer, type, attributes, text) {
+  const node = document.createElementNS(layer.namespaceURI, type);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  if (text !== undefined) node.textContent = text;
+  layer.append(node);
+  return node;
+}
+
+function annotationBounds(element, inverse) {
+  const box = element.getBoundingClientRect();
+  if (!box.width || !box.height) return null;
+  const a = new DOMPoint(box.left, box.top).matrixTransform(inverse);
+  const b = new DOMPoint(box.right, box.bottom).matrixTransform(inverse);
+  return { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+}
+
+function annotationPoint(item, drawing, inverse) {
+  const element = drawing.getElementById(item.target);
+  if (!element) return null;
+  const system = element.closest(".system");
+  if (element.matches(".measure")) {
+    const offset = value => {
+      const [a, b = 1] = value.split("/").map(Number);
+      return a / b;
+    };
+    const staff = element.querySelectorAll(".staff")[Math.max(0, item.staff - 1)];
+    const box = staff && annotationBounds(staff, inverse);
+    if (!box) return null;
+    const notes = Array.from(staff.querySelectorAll("g.note[id],g.rest[id]")).flatMap(note => {
+      const target = readerAnnotationView.targets[note.id];
+      const bounds = target?.beat && annotationBounds(note.querySelector(".notehead") ?? note, inverse);
+      return bounds ? [{ beat: offset(target.beat), x: bounds.cx }] : [];
+    }).sort((a, b) => a.beat - b.beat);
+    const beat = offset(item.offset);
+    const length = readerAnnotationView.targets[item.target]?.staves?.[item.staff];
+    const start = notes.findLast(note => note.beat <= beat) ?? { beat: 0, x: box.x };
+    const end = notes.find(note => note.beat > beat) ?? { beat: length ? offset(length) : beat + 1, x: box.x + box.w };
+    const x = start.beat === beat ? start.x : start.x + (end.x - start.x) * (beat - start.beat) / (end.beat - start.beat);
+    return { ...box, x, cx: x, w: 0, system };
+  }
+  const head = element.querySelector(".notehead") ?? element;
+  if (element.matches(".chord")) {
+    const heads = Array.from(element.querySelectorAll(".notehead"), node => annotationBounds(node, inverse)).filter(Boolean);
+    if (heads.length) return { ...annotationUnion(heads), system };
+  }
+  const bounds = annotationBounds(head, inverse);
+  return bounds ? { ...bounds, system } : null;
+}
+
+function annotationUnion(points) {
+  const x = Math.min(...points.map(p => p.x));
+  const y = Math.min(...points.map(p => p.y));
+  const w = Math.max(...points.map(p => p.x + p.w)) - x;
+  const h = Math.max(...points.map(p => p.y + p.h)) - y;
+  return { x, y, w, h, cx: x + w / 2, cy: y + h / 2 };
+}
+
+function annotationCurve(points) {
+  let path = "M " + points[0].cx + " " + points[0].cy;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const midpoint = (a.cx + b.cx) / 2;
+    path += " C " + [midpoint, a.cy, midpoint, b.cy, b.cx, b.cy].join(" ");
+  }
+  return path;
+}
+
+function drawReaderAnnotationPage(item) {
+  const drawing = item.node.querySelector("svg.definition-scale");
+  if (!drawing || !item.node.getBoundingClientRect().width) return;
+  drawing.querySelector(":scope > .reader-annotations")?.remove();
+  const { groups, selected } = readerAnnotationView;
+  if (!groups.length && !selected.length) return;
+  const local = drawing.getScreenCTM();
+  if (!local || !local.a || !local.d) return;
+  const inverse = local.inverse();
+  const overlay = annotationElement(drawing, "g", { class: "reader-annotations" });
+  const occupied = new Map();
+  // Verovio's definition-scale space uses 180 units between staff lines.
+  for (const group of groups) {
+    const marks = group.items.map(entry => ({ entry, point: annotationPoint(entry, drawing, inverse) })).filter(mark => mark.point);
+    if (!marks.length) continue;
+    const layer = annotationElement(overlay, "g", {
+      "data-group": group.id, color: group.color, class: group.preview ? "reader-annotation-preview" : "reader-annotation-group",
+    });
+    if (group.description) annotationElement(layer, "title", {}, group.description);
+    if (group.type === "box" || group.type === "melody_trace") {
+      const systems = new Map();
+      for (const { point } of marks) {
+        if (!systems.has(point.system)) systems.set(point.system, []);
+        systems.get(point.system).push(point);
+      }
+      for (const points of systems.values()) {
+        const box = annotationUnion(points);
+        if (group.type === "box") annotationElement(layer, "rect", {
+          x: box.x - 100, y: box.y - 105, width: box.w + 200, height: box.h + 210, rx: 90,
+          fill: "none", stroke: "currentColor", "stroke-width": 34,
+        });
+        else if (points.length === 1) annotationElement(layer, "circle", {
+          cx: box.cx, cy: box.cy, r: 140, fill: "currentColor", opacity: .38,
+        });
+        else annotationElement(layer, "path", {
+          d: annotationCurve(points), stroke: "currentColor", opacity: .42, fill: "none",
+          "stroke-width": 210, "stroke-linecap": "round",
+        });
+      }
+      continue;
+    }
+    for (const { entry, point } of marks) {
+      if (group.type === "warning" && entry.circle) annotationElement(layer, "ellipse", {
+        cx: point.cx, cy: point.cy, rx: point.w / 2 + 52, ry: point.h / 2 + 55,
+        fill: "none", stroke: "currentColor", "stroke-width": 29,
+      });
+      const value = group.type === "fingering" ? entry.digit : group.type === "text" ? entry.text : entry.accidental;
+      if (!value) continue;
+      const below = entry.placement === "below" || (group.type === "fingering" && entry.hand === "left");
+      const key = [Math.round(point.cx / 120), Math.round(point.cy / 180), below].join(":");
+      const offset = occupied.get(key) ?? 0;
+      occupied.set(key, offset + 1);
+      const warning = group.type === "warning";
+      annotationElement(layer, "text", {
+        x: warning ? point.x - 135 : point.cx,
+        y: warning ? point.cy + 55 : below ? point.y + point.h + 235 + offset * 230 : point.y - 120 - offset * 230,
+        fill: "currentColor", "font-family": "system-ui, sans-serif", "font-size": group.type === "text" ? 190 : 175,
+        "text-anchor": "middle", "font-weight": 650, "xml:space": "preserve",
+      }, value);
+    }
+  }
+  const selection = annotationElement(overlay, "g", { class: "reader-annotation-selection", "pointer-events": "none" });
+  for (const target of selected) {
+    const point = annotationPoint({ target: target.id, staff: target.staff, offset: target.offset }, drawing, inverse);
+    if (point) annotationElement(selection, "rect", {
+      x: point.cx - Math.max(110, point.w / 2 + 42), y: point.y - 45, width: Math.max(220, point.w + 84),
+      height: point.h + 90, rx: 55, fill: "#3b75e6", opacity: .24,
+    });
+  }
+}
+
+function drawReaderAnnotationPages() {
+  for (const item of scoreViewport.items) if (item.node.firstElementChild) drawReaderAnnotationPage(item);
+}
+
+async function locateReaderAnnotation(target) {
+  const page = await withRenderedScore(() => vrvWorker.execute("annotationElementPage", [target]));
+  if (!page) return;
+  await showScoreViewportPage(page, false);
+  const item = scoreViewport.items[page - 1];
+  const element = Array.from(item?.node.querySelectorAll(readerAnnotationSelector) ?? []).find(node => node.id === target);
+  const system = element?.closest(".system");
+  if (system) centerScoreViewportSystem(system);
+}
+
+function connectReaderAnnotations() {
+  const scroller = scoreScroller();
+  let drag = null;
+  let ignoreClick = false;
+  const selectionBox = document.createElement("div");
+  selectionBox.className = "reader-annotation-drag";
+  const hit = event => {
+    const element = event.target.closest(readerAnnotationSelector);
+    if (!element || !readerAnnotationView.targets[element.id]) return null;
+    if (readerAnnotationView.tool === "text" && element.matches(".note")) {
+      return element.closest("g.chord[id]") ?? element;
+    }
+    return element.matches(".measure") ? null : element;
+  };
+  scroller.addEventListener("click", event => {
+    if (!readerAnnotationView.editing) return;
+    if (ignoreClick) { ignoreClick = false; return; }
+    const group = event.target.closest("[data-group]");
+    const element = hit(event);
+    if (!group && !element) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (group) emitScoreViewerMessage("annotation-group", { id: group.dataset.group });
+    else emitScoreViewerMessage("annotation-pick", { ids: [element.id], toggle: true });
+  }, true);
+
+  scroller.addEventListener("pointerdown", event => {
+    ignoreClick = false;
+    if (!readerAnnotationView.editing || !["box", "scope"].includes(readerAnnotationView.tool) ||
+        event.pointerType !== "mouse" || event.button !== 0 || !event.target.closest(".scoreviewer-page")) return;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  scroller.addEventListener("pointermove", event => {
+    if (!drag || !(event.buttons & 1)) return;
+    const left = Math.min(drag.x, event.clientX), top = Math.min(drag.y, event.clientY);
+    const width = Math.abs(drag.x - event.clientX), height = Math.abs(drag.y - event.clientY);
+    if (!selectionBox.isConnected && Math.max(width, height) < 5) return;
+    if (!selectionBox.isConnected) {
+      scroller.setPointerCapture(drag.id);
+      document.body.append(selectionBox);
+    }
+    Object.assign(selectionBox.style, { left: left + "px", top: top + "px", width: width + "px", height: height + "px" });
+  });
+  scroller.addEventListener("pointerup", event => {
+    if (!drag || drag.id !== event.pointerId) return;
+    drag = null;
+    if (!selectionBox.isConnected) return;
+    const rect = selectionBox.getBoundingClientRect();
+    selectionBox.remove();
+    ignoreClick = true;
+    const ids = Array.from(scroller.querySelectorAll("g.note[id]")).filter(note => {
+      if (!readerAnnotationView.targets[note.id]) return false;
+      const box = (note.querySelector(".notehead") ?? note).getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && box.left <= rect.right && box.right >= rect.left &&
+        box.top <= rect.bottom && box.bottom >= rect.top;
+    }).map(note => note.id);
+    if (ids.length) emitScoreViewerMessage("annotation-pick", { ids, toggle: false });
+  });
+  scroller.addEventListener("pointercancel", () => { drag = null; selectionBox.remove(); });
+}

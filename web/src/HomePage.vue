@@ -19,10 +19,10 @@ const features = [
   { icon: Music2, title: 'Melody 3D', text: 'Let the WebGL camera follow the selected performance across original pages or one continuous system.' },
   { icon: Brain, title: 'MuseAgent', text: 'Ask about a score, review suggested Kern edits, or search Library metadata.' },
   { icon: AudioLines, title: 'INSPIRE synthesis', text: 'Generate expressive MIDI and save it privately with the score for playback.' },
+  { icon: SquarePen, title: 'On-score annotations', text: 'Save private fingerings, chord labels, melody traces and practice marks. Edit them on the score or as TSV.' },
 ]
 
 const planned = [
-  { icon: SquarePen, title: 'On-score annotations', text: 'Add note colors, fingerings, and shared chord or practice notes directly on the score, with annotations stored in Kern.' },
   { icon: Piano, title: 'Piano waterfall', text: 'Follow the performance with falling notes and explore WebGL effects inspired by SeeMusic.' },
 ]
 </script>

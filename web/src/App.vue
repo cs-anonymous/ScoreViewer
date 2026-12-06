@@ -2,11 +2,12 @@
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   BookOpen, CodeXml, FileMusic, FilePlus, LibraryBig,
-  AudioLines, Columns2, History, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, Tag, UserRound, X,
+  AudioLines, Columns2, History, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, SquarePen, Tag, UserRound, X,
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
 import PlaybackControls from './PlaybackControls.vue'
+import ReaderAnnotations from './ReaderAnnotations.vue'
 import AccountPage from './AccountPage.vue'
 import AssistantChat from './AssistantChat.vue'
 import VersionHistory from './VersionHistory.vue'
@@ -30,6 +31,10 @@ const MelodyPage = defineAsyncComponent({
 })
 
 const editor = ref(null)
+const annotationEditor = ref(null)
+const annotationsOpen = ref(false)
+const annotationsVisible = ref(true)
+const annotationSourceView = ref('annotations')
 const versionHistory = ref(null)
 const workspace = ref(null)
 const omr = ref(null)
@@ -183,7 +188,8 @@ function bridge() {
 
 function applyPreferences() {
   if (ready.value && reader.value && !melodyRoute.value) bridge()?.setOptions?.({
-    showSource: Boolean(current.value?.agentPreview || current.value?.agentSource) || (preferences.value.showSource && !focus.value),
+    showSource: Boolean(current.value?.agentPreview ||
+      (annotationsOpen.value ? annotationSourceView.value === 'kern' : current.value?.agentSource || (preferences.value.showSource && !focus.value))),
     compactSource: preferences.value.compactSource,
     breaks: preferences.value.breaks, zoom: preferences.value.zoom,
     readingMode: preferences.value.readingMode, pagesPerRow: preferences.value.pagesPerRow, paper: 'light',
@@ -257,7 +263,7 @@ watch(() => [
   preferences.value.showSource, preferences.value.compactSource, preferences.value.breaks, preferences.value.zoom,
   preferences.value.readingMode, preferences.value.pagesPerRow,
 ], applyPreferences)
-watch(focus, applyPreferences)
+watch([focus, annotationsOpen, annotationSourceView], applyPreferences)
 
 function movePosition(seconds, moveScore = false, anchor) {
   position.value = Math.max(0, Math.min(duration.value, seconds))
@@ -535,7 +541,7 @@ async function signOut() {
   if (busy.value) throw new Error('Wait for the score operation to finish.')
   if (omr.value?.canLeave?.() === false) return
   syncText()
-  if (tabs.value.some(tab => tab.dirty) && !window.confirm('Sign out and discard unsaved score changes?')) return
+  if (tabs.value.some(tab => tab.dirty || Object.keys(tab.annotationDrafts ?? {}).length) && !window.confirm('Sign out and discard unsaved score or annotation changes?')) return
   saveReaderWorkspace()
   readerRestoreRequest?.abort()
   await changeSession('logout')
@@ -618,7 +624,10 @@ function decideScoreDraft(accept) {
   renderAgentText(tab, accept ? review.kern : review.base)
 }
 
-function storedScore(tab, stored) {
+function storedScore(tab, stored, migrateAnnotations = true) {
+  if (migrateAnnotations && tab.id && tab.id === stored.id && tab.revision !== stored.revision) {
+    tab.annotationMigration = tab.revision
+  } else tab.annotationMigration = null
   const { text, ...summary } = stored
   const index = scores.value.findIndex(score => score.id === summary.id)
   if (index < 0) scores.value.push(summary)
@@ -663,7 +672,7 @@ async function restoreScoreVersion(version, head) {
       request('POST', { version, head }))
     if (current.value !== tab) return
     tab.text = stored.text
-    storedScore(tab, stored)
+    storedScore(tab, stored, false)
     renderAgentText(tab, stored.text)
     tab.baseline = tab.text
     tab.dirty = false
@@ -842,7 +851,7 @@ async function openScore(id, showMelody = false) {
 function closeTab(tab) {
   if (busy.value) return
   if (current.value?.key === tab.key) syncText()
-  if (tab.dirty && !window.confirm('Close this score and discard its unsaved changes?')) return
+  if ((tab.dirty || Object.keys(tab.annotationDrafts ?? {}).length) && !window.confirm('Close this score and discard its unsaved changes?')) return
   const index = tabs.value.indexOf(tab)
   const wasCurrent = activeKey.value === tab.key
   tabs.value.splice(index, 1)
@@ -971,6 +980,12 @@ function receive(event) {
         resetPlayback()
       }
       break
+    case 'scoreviewer:annotation-pick':
+      annotationEditor.value?.pick(event.data.ids, event.data.toggle)
+      break
+    case 'scoreviewer:annotation-group':
+      annotationEditor.value?.selectGroup(event.data.id)
+      break
     case 'scoreviewer:save':
       if (!melodyRoute.value) void save()
       break
@@ -1059,7 +1074,7 @@ function keydown(event) {
 
 function beforeUnload(event) {
   syncText()
-  if (tabs.value.some(tab => tab.dirty)) event.preventDefault()
+  if (tabs.value.some(tab => tab.dirty || Object.keys(tab.annotationDrafts ?? {}).length)) event.preventDefault()
 }
 
 watch(editor, frame => {
@@ -1130,6 +1145,8 @@ onBeforeUnmount(() => {
           <button v-if="!melodyRoute" type="button" class="icon-button" :aria-pressed="Boolean(current.agentPreview || current.agentSource || preferences.showSource)" title="Toggle source" aria-label="Toggle source" @click="toggleSource"><CodeXml :size="19" /></button>
           <button type="button" class="icon-button" title="Fullscreen" aria-label="Fullscreen" @click="toggleFullscreen"><Maximize :size="17" /></button>
           <template v-if="!melodyRoute">
+            <button type="button" class="icon-button" title="Annotations" aria-label="Annotations" :aria-pressed="annotationsOpen"
+              @click="annotationsOpen = !annotationsOpen"><SquarePen :size="18" /></button>
             <button type="button" class="icon-button score-shortcut" title="Edit tags" aria-label="Edit tags" :disabled="Boolean(current.agentPreview)" @click="editTags"><Tag :size="18" /></button>
             <button type="button" class="icon-button score-shortcut" :aria-label="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" :title="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" @click="setReader({ readingMode: preferences.readingMode === 'scroll' ? 'page' : 'scroll' })">
               <Columns2 v-if="preferences.readingMode === 'scroll'" :size="17" /><Rows2 v-else :size="17" />
@@ -1177,7 +1194,21 @@ onBeforeUnmount(() => {
         <button v-if="!melodyRoute && renderProblem && !preferences.showSource" class="text-button" type="button" @click="setReader({ showSource: true })">Open source</button>
       </div>
 
-      <div class="score-stage" :class="{ 'empty-stage': !current, 'melody-mode': melodyRoute }">
+      <div v-if="annotationsOpen && current && !melodyRoute" class="annotation-source-tabs" aria-label="Score source view">
+        <button type="button" class="secondary" :aria-pressed="annotationSourceView === 'kern'"
+          @click="annotationSourceView = 'kern'">Kern</button>
+        <button type="button" class="secondary" :aria-pressed="annotationSourceView === 'annotations'"
+          @click="annotationEditor?.openTsv()">Annotation TSV</button>
+        <button type="button" class="text-button" :aria-pressed="annotationsVisible" @click="annotationsVisible = !annotationsVisible">
+          {{ annotationsVisible ? 'Hide annotations' : 'Show annotations' }}</button>
+      </div>
+      <div class="score-stage" :class="{ 'empty-stage': !current, 'melody-mode': melodyRoute,
+        'annotation-split': annotationsOpen && annotationSourceView === 'annotations' && current && !melodyRoute }">
+        <ReaderAnnotations v-if="current && !melodyRoute" :key="current.key" ref="annotationEditor"
+          :score="current" :viewer="ready ? bridge() : null" :rendered="rendered"
+          :open="annotationsOpen" :visible="annotationsVisible" :source-view="annotationSourceView"
+          :blocked="current.dirty || Boolean(current.agentPreview)"
+          @open="annotationsOpen = true" @source-view="annotationSourceView = $event" />
         <iframe ref="editor" class="reader-engine" :class="{ 'reader-engine-background': melodyRoute }"
           src="/vhv/?scoreviewer=1&workspace=reader" title="Humdrum score editor" allow="autoplay" :aria-hidden="!current || melodyRoute" :tabindex="melodyRoute ? -1 : undefined" />
         <div v-if="melodyRoute && current" class="melody-workspace">
@@ -1214,7 +1245,11 @@ onBeforeUnmount(() => {
           :text="current.text" :ready="ready" :busy="busy || Boolean(synthesis)"
           :preview="melodyRoute ? null : current.agentPreview" :render-performance="generatePerformance" :commit-suggestion="commitScoreSuggestion"
           :synthesis-status="synthesis?.key === current.key ? synthesis.status : undefined"
-          @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" />
+          @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference">
+          <template v-if="!melodyRoute" #actions="{ close }">
+            <button type="button" class="secondary" @click="close(); annotationEditor?.openAssistant()">Generate annotations</button>
+          </template>
+        </AssistantChat>
       </div>
     </main>
 

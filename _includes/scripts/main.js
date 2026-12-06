@@ -59,6 +59,8 @@
 // Global variables for the VHV interface:
 {% include scripts/global-variables.js %}
 {% include scripts/scoreviewer-transcoda.js %}
+{% include scripts/scoreviewer-layout.js %}
+{% include scripts/scoreviewer-annotations.js %}
 {% include scripts/scoreviewer-viewport.js %}
 {% include scripts/scoreviewer.js %}
 

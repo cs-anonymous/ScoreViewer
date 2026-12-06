@@ -144,6 +144,7 @@ function updateScoreViewportSizes() {
     item.node.style.width = cssWidth + "px";
     item.node.style.height = Math.round(cssWidth / item.ratio) + "px";
   }
+  if (scoreViewportSourceSync && readerAnnotationView.groups.length) drawReaderAnnotationPages();
 }
 
 function requestScoreViewportPage(number) {
@@ -171,6 +172,7 @@ function mountScoreViewportPage(item, svg, number) {
     }
   }
   item.geometry = null;
+  if (scoreViewportSourceSync) drawReaderAnnotationPage(item);
 }
 
 function requestScoreViewportRecenter() {
@@ -500,6 +502,7 @@ function applyScoreViewportMode() {
 function connectScoreViewport() {
   const scroller = scoreScroller();
   if (scoreViewportSourceSync) {
+    connectReaderAnnotations();
     EDITOR.container.addEventListener("dblclick", locateScoreSource);
   }
   scroller.addEventListener("scroll", handleScoreViewportScroll, {passive: true});

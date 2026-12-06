@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 import tempfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Iterable, Literal
@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from filelock import FileLock
 from pydantic import BaseModel, StringConstraints, field_validator
@@ -22,6 +22,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .accounts import Accounts
 from . import history
+from .annotation_assistant import ProposalRequest, assistant_scope, propose
+from .annotations import AnnotationMigration, AnnotationStore, AnnotationWrite, migrate_groups, score_index, validate_groups
 from .inspire import InspireJobs, configuration as inspire_configuration, saved_alignment, saved_performances
 from .omr import OmrJobs
 from .omr_assistant import available as assistant_available
@@ -235,11 +237,13 @@ def export_omr_score(key: str, labels: dict, text: str, owner: str):
 accounts = Accounts(DATA / 'accounts')
 omr = OmrJobs(DATA / 'omr', lambda text: ScoreContent(text=text).text, export_omr_score, accounts.owner)
 inspire = InspireJobs()
+annotations = AnnotationStore(DATA)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     accounts.start()
+    annotations.prepare()
     omr.start()
     try:
         yield
@@ -338,6 +342,92 @@ def library_metadata(owner):
 @app.get('/api/scores/{key}')
 def get_score(key: str, request: Request):
     return find_score(key, accounts.owner(request)).detail()
+
+
+def annotation_score(key, request):
+    owner = accounts.owner(request)
+    score = find_score(key, owner)
+    return owner, score
+
+
+def annotation_lock(score):
+    return FileLock(str(score.path.with_suffix('.lock'))) if score.writable else nullcontext()
+
+
+def annotation_revision(score, revision):
+    detail = score.detail()
+    if detail['revision'] != revision:
+        raise HTTPException(409, 'The score version has changed. Reload it before editing its annotations.')
+    return detail
+
+
+@app.get('/api/scores/{key}/annotations')
+def score_annotations(key: str, request: Request):
+    owner, score = annotation_score(key, request)
+    detail = score.detail()
+    index = score_index(detail['text'])
+    digest, revision, groups = annotations.fetch((owner, key, detail['revision']))
+    if digest and index['digest'] != digest:
+        raise HTTPException(409, 'The engraving source changed. Reopen the matching score version.')
+    targets = {target: {name: value for name, value in data.items() if name in (
+        'page', 'kind', 'measure', 'measure_label', 'staff', 'voice', 'beat', 'staves',
+    )} for target, data in index['targets'].items()}
+    return {'score_revision': detail['revision'], 'kern_sha256': index['digest'],
+            'revision': revision, 'groups': groups, 'targets': targets, 'measures': index['measures']}
+
+
+@app.put('/api/scores/{key}/annotations')
+def save_score_annotations(key: str, update: AnnotationWrite, request: Request):
+    owner, score = annotation_score(key, request)
+    with annotation_lock(score):
+        detail = annotation_revision(score, update.score_revision)
+        index = score_index(detail['text'])
+        if update.kern_sha256 != index['digest']:
+            raise HTTPException(409, 'These annotations refer to a different engraving source.')
+        validate_groups(update.groups, index)
+        revision, groups = annotations.save((owner, key, update.score_revision), index['digest'], update.revision,
+                                            [group.record() for group in update.groups])
+    return {'revision': revision, 'groups': groups}
+
+
+@app.post('/api/scores/{key}/annotations/migrate')
+def migrate_score_annotations(key: str, migration: AnnotationMigration, request: Request):
+    owner, score = annotation_score(key, request)
+    if not score.writable or migration.previous == migration.score_revision:
+        return {'skipped': []}
+    with annotation_lock(score):
+        detail = annotation_revision(score, migration.score_revision)
+        digest, _, groups = annotations.fetch((owner, key, migration.previous))
+        if not groups:
+            return {'skipped': []}
+        with history.score_database(score.path.parent, create=False) as db:
+            row = db.execute('SELECT 1 FROM history_kern WHERE digest=?', (migration.previous,)).fetchone()
+            if not row:
+                return {'skipped': [group['id'] for group in groups]}
+            previous = history.read_text(db, migration.previous)
+        old, new = score_index(previous), score_index(detail['text'])
+        migrated, skipped = migrate_groups(groups, old, new) if old['digest'] == digest else (
+            [], [group['id'] for group in groups])
+        result = annotations.migrate((owner, key, detail['revision']), new['digest'], migrated)
+    return {**result, 'skipped': [*skipped, *result['skipped']]}
+
+
+@app.post('/api/scores/{key}/annotations/assist')
+def suggest_score_annotations(key: str, proposal: ProposalRequest, request: Request):
+    owner, score = annotation_score(key, request)
+    detail = annotation_revision(score, proposal.score_revision)
+    index = score_index(detail['text'])
+    _, _, groups = annotations.fetch((owner, key, detail['revision']))
+    scope = assistant_scope(proposal, index, groups)
+
+    def stream():
+        try:
+            for event in propose(proposal, index, scope):
+                yield json.dumps(event, ensure_ascii=False) + '\n'
+        except HTTPException as error:
+            yield json.dumps({'error': str(error.detail)}, ensure_ascii=False) + '\n'
+
+    return StreamingResponse(stream(), media_type='application/x-ndjson', headers={'X-Accel-Buffering': 'no'})
 
 
 def reader_chat_context(key, request, kern=None):
