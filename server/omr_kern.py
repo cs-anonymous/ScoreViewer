@@ -5,7 +5,7 @@ from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 from graphlib import CycleError, TopologicalSorter
-from itertools import groupby, pairwise
+from itertools import combinations, groupby, pairwise
 
 
 PAGE_BREAK = '!!LO:PB:g=original'
@@ -75,8 +75,22 @@ def _common_spines(pages: list[Page]) -> list[Spine]:
             order.add(later, earlier)
     try:
         return list(order.static_order())
-    except CycleError as exc:
-        raise ValueError('The reviewed pages put the same staves or annotation spines in different orders.') from exc
+    except CycleError:
+        # An explicit staff assignment lets dynamics and text trade places
+        # without changing their staff. Keep all other relative orders.
+        order = TopologicalSorter()
+        for page in pages:
+            for spine in page.spines:
+                order.add(spine)
+            for earlier, later in combinations(page.spines, 2):
+                if ({earlier[0], later[0]} == {'**dynam', '**text'}
+                        and earlier[1] is not None and earlier[1] == later[1]):
+                    continue
+                order.add(later, earlier)
+        try:
+            return list(order.static_order())
+        except CycleError as exc:
+            raise ValueError('The reviewed pages put the same staves or annotation spines in different orders.') from exc
 
 
 def _spine_positions(page: Page, index: int, fields: list[str], columns: list[Spine]) -> list[list[int]]:
