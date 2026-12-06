@@ -217,7 +217,10 @@ dialog p[role=alert] { color: #853b20; }
 .recordings-dialog[open] { display: grid; gap: .7rem; }
 .recordings-heading { display: flex; justify-content: space-between; align-items: center; }
 .recording-synthesis { display: grid; justify-items: start; gap: .4rem; }
-.recording-list { display: grid; gap: .35rem; list-style: none; padding: 0; margin: 0; }
+.recording-tree { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.recording-tree .tree-toolbar { border-top: 0; }
+.recording-row[aria-pressed=true] { background: var(--pale); color: var(--brand); }
+.recording-row small { display: block; margin-top: .15rem; font-size: .73rem; color: var(--muted); }
 .recording-choice { width: 100%; border: 1px solid var(--line); border-radius: 9px; background: white; padding: .55rem .65rem; display: grid; gap: .2rem; text-align: left; font-size: .86rem; }
 .recording-choice[aria-pressed=true] { border-color: #b6ccf6; background: var(--pale); color: var(--brand); }
 .recording-choice small { font-size: .73rem; color: var(--muted); }

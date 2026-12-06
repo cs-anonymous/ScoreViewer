@@ -1,7 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  BookOpen, CodeXml, FilePlus, LibraryBig,
+  BookOpen, CodeXml, FileMusic, FilePlus, LibraryBig,
   AudioLines, Columns2, History, Maximize, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, Tag, UserRound, X,
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
@@ -15,6 +15,7 @@ import BrandLink from './BrandLink.vue'
 import HomePage from './HomePage.vue'
 import PanelSettings from './PanelSettings.vue'
 import SettingsDropdown from './SettingsDropdown.vue'
+import TreeList from './TreeList.vue'
 import { READER_DEFAULTS } from './panelSettings.js'
 import { useAccount } from './useAccount.js'
 import { usePlayback } from './usePlayback'
@@ -68,6 +69,7 @@ const recordings = ref([])
 const recordingsLoading = ref(false)
 const recordingsError = ref('')
 const recordingQuery = ref('')
+const expandedRecordingSources = ref(new Set())
 const recordingNotice = ref('')
 const performance = ref(null)
 const performanceLoading = ref(false)
@@ -75,7 +77,28 @@ const synthesis = ref(null)
 const recordingDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 const matchingRecordings = computed(() => {
   const query = recordingQuery.value.trim().toLocaleLowerCase()
-  return recordings.value.filter(item => `${item.label} ${item.performer || ''} ${item.dataset || ''}`.toLocaleLowerCase().includes(query))
+  if (!query) return recordings.value
+  const terms = query.split(/\s+/)
+  return recordings.value.filter(recording => {
+    const text = [recording.label, recording.performer, recording.dataset, recordingSource(recording)].join(' ').toLocaleLowerCase()
+    return terms.every(term => text.includes(term))
+  })
+})
+const recordingFolders = computed(() => {
+  const bySource = new Map()
+  for (const recording of matchingRecordings.value) {
+    const name = recordingSource(recording)
+    if (!bySource.has(name)) bySource.set(name, { id: name, name, children: [], count: 0 })
+    const folder = bySource.get(name)
+    folder.children.push({ id: recording.id, recording })
+    folder.count++
+  }
+  return [...bySource.values()].sort((a, b) => a.name.localeCompare(b.name))
+})
+const visibleRecordingSources = computed(() => recordingFolders.value.map(folder => folder.id))
+const recordingSourcesExpanded = computed(() => visibleRecordingSources.value.some(id => expandedRecordingSources.value.has(id)))
+watch(visibleRecordingSources, sources => {
+  if (recordingQuery.value.trim()) expandedRecordingSources.value = new Set(sources)
 })
 const {
   account, globalSettings, saveSettings, pageSettings, soundFont, refreshAccount,
@@ -267,6 +290,7 @@ function clearRecordings() {
   performance.value = null
   performanceLoading.value = false
   recordingQuery.value = ''
+  expandedRecordingSources.value.clear()
   recordingsDialog.value?.close()
 }
 
@@ -286,7 +310,18 @@ async function loadRecordings() {
   }
 }
 
+function recordingSource(recording) {
+  if (recording.dataset === 'INSPIRE') return recording.dataset
+  return recording.source?.trim() || recording.dataset?.trim() || 'Unknown source'
+}
+
+function toggleRecordingSource(id) {
+  if (expandedRecordingSources.value.has(id)) expandedRecordingSources.value.delete(id)
+  else expandedRecordingSources.value.add(id)
+}
+
 function openRecordings() {
+  if (performance.value) expandedRecordingSources.value.add(recordingSource(performance.value.recording))
   if (!recordingsDialog.value.open) recordingsDialog.value.showModal()
 }
 
@@ -1211,13 +1246,27 @@ onBeforeUnmount(() => {
       <p v-else-if="performanceLoading" role="status">Loading alignment…</p>
       <p v-else-if="!recordings.length">No linked performances for this score.</p>
       <p v-else-if="!matchingRecordings.length">No matching recordings.</p>
-      <ul v-if="matchingRecordings.length" class="recording-list">
-        <li v-for="recording in matchingRecordings" :key="recording.id">
-          <button class="recording-choice" type="button" :aria-pressed="performance?.recording.id === recording.id" :disabled="performanceLoading" @click="chooseRecording(recording)">
-            <span>{{ recording.label }}</span><small>{{ recording.createdAt ? recordingDate.format(new Date(recording.createdAt)) : recording.source || recording.dataset }}<template v-if="recording.transcription"> · Transcribed MIDI</template> · {{ recording.alignmentKind === 'note' ? 'Note alignment' : recording.aligned ? 'Beat alignment available' : 'MIDI only' }}</small>
+      <div v-if="recordingFolders.length" class="recording-tree">
+        <div class="tree-toolbar">
+          <span>{{ matchingRecordings.length.toLocaleString() }} {{ matchingRecordings.length === 1 ? 'recording' : 'recordings' }}</span>
+          <button class="text-button" type="button"
+            @click="expandedRecordingSources = recordingSourcesExpanded ? new Set() : new Set(visibleRecordingSources)">
+            {{ recordingSourcesExpanded ? 'Collapse all' : 'Expand all' }}
           </button>
-        </li>
-      </ul>
+        </div>
+        <TreeList :nodes="recordingFolders" :expanded="expandedRecordingSources" @toggle="toggleRecordingSource">
+          <template #file="{ node: { recording } }">
+            <button class="tree-row file-row recording-row" type="button" :aria-pressed="performance?.recording.id === recording.id"
+              :disabled="performanceLoading" @click="chooseRecording(recording)">
+              <FileMusic :size="17" />
+              <span class="tree-title">
+                {{ recording.label }}
+                <small><template v-if="recording.createdAt">{{ recordingDate.format(new Date(recording.createdAt)) }} · </template><template v-if="recording.transcription">Transcribed MIDI · </template>{{ recording.alignmentKind === 'note' ? 'Note alignment' : recording.aligned ? 'Beat alignment available' : 'MIDI only' }}</small>
+              </span>
+            </button>
+          </template>
+        </TreeList>
+      </div>
     </dialog>
 
     <dialog ref="dialog" aria-labelledby="save-score-heading">

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { BookOpen, CircleX, FilePlus, FolderTree, Search, Tag } from '@lucide/vue'
-import ScoreTree from './ScoreTree.vue'
+import { BookOpen, CircleX, FileMusic, FilePlus, FolderTree, Search, Tag } from '@lucide/vue'
+import TreeList from './TreeList.vue'
 import { LIBRARY_COLLECTIONS as collections } from './panelSettings.js'
 
 const props = defineProps({
@@ -127,7 +127,18 @@ function toggleTag(key) {
           <span>{{ loading ? 'Loading…' : filtered.length.toLocaleString() + (filtered.length === 1 ? ' score' : ' scores') }}</span>
           <button v-if="folderIds.size" class="text-button" type="button" @click="expanded = expanded.size ? new Set() : new Set(folderIds)">{{ expanded.size ? 'Collapse all' : 'Expand all' }}</button>
         </div>
-        <ScoreTree v-if="tree.length" :nodes="tree" :expanded="expanded" :opened="opened" @open="$emit('open', $event)" @toggle="toggleFolder" />
+        <TreeList v-if="tree.length" :nodes="tree" :expanded="expanded" @toggle="toggleFolder">
+          <template #file="{ node: { score } }">
+            <button class="tree-row file-row" type="button" @click="$emit('open', score.id)">
+              <FileMusic :size="17" />
+              <span class="tree-title">{{ score.title }}</span>
+              <span v-if="score.tags.length" class="tree-tags" :title="score.tags.join(', ')">
+                {{ score.tags.join(' · ') }}
+              </span>
+              <span v-if="opened.has(score.id)" class="opened-marker" aria-label="Open in reader" title="Open in reader"></span>
+            </button>
+          </template>
+        </TreeList>
         <div v-else-if="!loading" class="empty-state"><CircleX :size="22" /><span>{{ filtering ? 'No scores match these filters.' : 'This collection is empty.' }}</span></div>
       </section>
     </div>
