@@ -226,7 +226,7 @@ async function getPage() {
   try {
     const result = await request(url, { signal: controller.signal })
     if (controller.signal.aborted) return
-    baseline.value = result.text || result.generated || ''
+    baseline.value = result.text
     text.value = drafts.value.get(selectedPage.value)?.text ?? baseline.value
     reviewed.value = result.reviewed
     page.value = result
@@ -505,12 +505,13 @@ function startCorrection() {
   rememberDraft()
 }
 
-function restoreRecognition() {
-  if (!page.value?.generated || !window.confirm('Replace the editor text with the original Transcoda recognition?')) return
-  text.value = page.value.generated
+function restoreSavedPage() {
+  syncSource()
+  if (!dirty.value || !window.confirm('Discard unsaved changes and restore the last saved content for this page?')) return
+  text.value = baseline.value
   saved.value = ''
   renderCurrent()
-  rememberDraft(null)
+  rememberDraft()
 }
 
 function previewAgentDraft(review) {
@@ -893,7 +894,8 @@ onBeforeUnmount(() => {
                 <span v-else-if="reviewed"><Check :size="15" /> Reviewed</span>
               </div>
               <div v-if="page" class="omr-tools">
-                <button v-if="page.generated && (dirty || page.text !== page.generated)" type="button" class="icon-button" aria-label="Restore recognition" title="Restore recognition" :disabled="Boolean(pendingAction || agentPreview) || !previewReady" @click="restoreRecognition"><RotateCcw :size="16" /></button>
+                <button v-if="dirty" type="button" class="icon-button" aria-label="Restore saved page" title="Restore saved page"
+                  :disabled="Boolean(pendingAction || agentPreview) || !previewReady" @click="restoreSavedPage"><RotateCcw :size="16" /></button>
                 <button type="button" class="secondary" :disabled="(!dirty && !reviewable) || Boolean(pendingAction || agentPreview)" @click="savePage(false)">Save draft</button>
                 <button type="button" class="primary" :disabled="!reviewable || (reviewed && !dirty) || Boolean(pendingAction || agentPreview)" @click="savePage(true)"><Check :size="15" /> Mark reviewed</button>
               </div>
