@@ -118,11 +118,15 @@ def proofread(
         raise HTTPException(503, 'The OMR assistant has no vision model configured.')
     system = PROMPT
     heading = f'Original page {number}. Current Kern'
+    if image is not None:
+        system += (
+            '\nUse !!!OTL and !!!COM before the spine header for a printed title and composer. '
+            'Put these records on the page that shows the title and credit.'
+        )
     if project_pages:
         system += (
             '\nThe project is reviewed one page at a time. In this call, only review and revise the supplied page. '
             'For explicitly requested pitch or accidental corrections, change only notes you can verify in the original. '
-            'Use !!!OTL and !!!COM before the spine header for a printed title and composer. '
             'Use standard Humdrum layout directives such as !LO:TX for in-score instructions at the corresponding '
             'staff and onset. Preserve a printed placement when it is clear. Avoid repeating global metadata on later pages '
             'unless a new title or credit is actually printed there.'

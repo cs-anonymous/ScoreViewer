@@ -368,6 +368,7 @@ function applyScoreViewerLayout(options, data, breaks = scoreViewerOptions.break
       spacingSystem: 8,
       breaks: breaks === "source" ? "auto" : breaks,
     });
+    if (scoreViewerOmr) options.header = "encoded";
     if (breaks !== "source") return;
   }
   if (/^!!LO:PB(?=[:\s]|$)/m.test(data)) {

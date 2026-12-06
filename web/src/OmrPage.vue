@@ -2,14 +2,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, CodeXml, Download,
-  FileMusic, History, Image, Music2, RotateCcw, UploadCloud, ZoomIn,
+  FileMusic, History, Image, Music2, Play, RotateCcw, Square, UploadCloud, ZoomIn,
 } from '@lucide/vue'
 import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
 import AssistantChat from './AssistantChat.vue'
 import VersionHistory from './VersionHistory.vue'
 import { kernChanges } from './kernReview.js'
+import { usePlayback } from './usePlayback.js'
 
-const props = defineProps({ taskId: String, settings: Object })
+const props = defineProps({ taskId: String, settings: Object, soundFont: Object })
 const emit = defineEmits(['navigate', 'open-score'])
 
 const statuses = { queued: 'Queued', running: 'Recognizing', ready: 'Recognized', failed: 'Needs attention' }
@@ -96,6 +97,13 @@ const validExportRange = computed(() => {
     task.value.pages.slice(start - 1, end).every(item => item.status === 'ready' && !drafts.value.has(item.number))
 })
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const audio = usePlayback({ getMidi: () => editor.value.contentWindow.ScoreViewer.getMidi() })
+watch(() => props.soundFont, font => audio.setSoundFont(font), { immediate: true })
+
+function togglePagePlayback() {
+  if (audio.state.loading || audio.state.playing) audio.stop()
+  else if (renderable.value) void audio.play()
+}
 
 async function request(url, options) {
   const response = await fetch(url, options)
@@ -156,6 +164,7 @@ function beforeUnload(event) {
 
 function resetPage() {
   pageRequest?.abort()
+  audio.reset()
   editor.value?.contentWindow?.ScoreViewer?.clearReview()
   agentPreview.value = null
   page.value = null
@@ -348,6 +357,7 @@ function checkViewer() {
 function renderCurrent() {
   const viewer = editor.value?.contentWindow?.ScoreViewer
   if (!viewer || !previewReady.value || !page.value) return
+  audio.reset()
   renderable.value = false
   renderError.value = ''
   const prior = text.value
@@ -368,6 +378,7 @@ function receive(event) {
       checkViewer()
       break
     case 'scoreviewer:change':
+      audio.reset()
       syncSource()
       renderable.value = false
       saved.value = ''
@@ -377,6 +388,7 @@ function receive(event) {
       if (renderable.value) renderError.value = ''
       break
     case 'scoreviewer:error':
+      audio.reset()
       renderable.value = false
       renderError.value = event.data.message
       break
@@ -465,6 +477,7 @@ function previewAgentDraft(review) {
   syncSource()
   if (!previewReady.value || pendingAction.value || text.value !== review.base || agentPreview.value?.project) return
   const viewer = editor.value.contentWindow.ScoreViewer
+  audio.reset()
   agentPreview.value = review
   renderable.value = false
   viewer.open(review.kern)
@@ -647,6 +660,7 @@ onBeforeUnmount(() => {
   removeEventListener('beforeunload', beforeUnload)
   taskRequest?.abort()
   pageRequest?.abort()
+  audio.dispose()
   clearTimeout(pollTimer)
   clearTimeout(previewErrorTimer)
 })
@@ -800,7 +814,14 @@ onBeforeUnmount(() => {
               <div v-if="kernWidth" class="omr-pane-heading omr-kern-heading"><h2><CodeXml :size="16" /> Kern</h2></div>
               <div class="omr-pane-heading omr-render-heading">
                 <h2 id="omr-result-heading"><Music2 :size="16" /> Rendered score</h2>
-                <button v-if="!kernWidth" type="button" class="text-button" @click="kernWidth = defaultKernWidth">Show Kern</button>
+                <div class="omr-render-actions">
+                  <button v-if="!kernWidth" type="button" class="text-button" @click="kernWidth = defaultKernWidth">Show Kern</button>
+                  <button type="button" class="secondary" :disabled="!renderable" @click="togglePagePlayback">
+                    <Square v-if="audio.state.loading || audio.state.playing" :size="14" />
+                    <Play v-else :size="14" />
+                    {{ audio.state.loading ? 'Cancel' : audio.state.playing ? 'Stop' : 'Play page' }}
+                  </button>
+                </div>
               </div>
             </header>
             <p v-if="summary?.error" class="omr-pane-notice">{{ summary.error }}</p>
@@ -808,6 +829,8 @@ onBeforeUnmount(() => {
               Recognition stopped before the end of this page. Check it against the original.
             </p>
             <p v-if="renderError" class="omr-pane-notice" role="alert">{{ renderError }}</p>
+            <p v-if="audio.state.loading" class="omr-pane-notice" role="status">Preparing page audio…</p>
+            <p v-if="audio.state.error" class="omr-pane-notice" role="alert">{{ audio.state.error }}</p>
             <div ref="resultPane" class="omr-pane-body omr-result">
               <iframe v-if="page" v-show="page.text || text" ref="editor" src="/vhv/?scoreviewer=1&workspace=omr" title="Recognition score and kern editor" @load="checkViewer" />
               <div v-if="page && (page.text || text)" class="omr-kern-divider" :class="{ collapsed: !kernWidth }"
@@ -955,7 +978,9 @@ onBeforeUnmount(() => {
 .omr-original.expanded img { width: auto; }
 .omr-paired-headings { display: grid; grid-template-columns: var(--omr-kern-width) minmax(0, 1fr); }
 .omr-kern-heading { overflow: hidden; border-right: 1px solid var(--line); }
-.omr-render-heading { grid-column: 2; }
+.omr-render-heading { grid-column: 2; flex-wrap: wrap; }
+.omr-render-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.omr-render-actions .secondary { min-height: 30px; padding: .2rem .45rem; font-size: .75rem; }
 .omr-kern-divider {
   position: absolute; z-index: 1; top: 0; bottom: 0; left: var(--omr-kern-width); width: 10px;
   transform: translateX(-50%); cursor: col-resize; touch-action: none; user-select: none;

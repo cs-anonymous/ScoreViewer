@@ -1127,7 +1127,7 @@ onBeforeUnmount(() => {
     <LibraryPage v-if="route === '/library'" :scores="scores" :tabs="tabs" :loading="loadingLibrary"
       :settings="pageSettings.library" @open="openScore" @import="filePicker.click()" />
 
-    <OmrPage v-if="omrRoute" ref="omr" :task-id="omrTask"
+    <OmrPage v-if="omrRoute" ref="omr" :task-id="omrTask" :sound-font="soundFont"
       :settings="pageSettings.omr" @navigate="navigate" @open-score="openOmrScore" />
 
     <AssistantChat v-if="route !== '/' && !(omrRoute && omrTask) && !(reader && current)"
