@@ -62,6 +62,7 @@ class Context:
     workspace: str = 'omr'
     catalog: Callable[[], list[dict]] | None = None
     inspire_available: bool = False
+    annotations: list[dict] | None = None
 
     @property
     def scope(self) -> tuple[str, str, int]:
@@ -408,7 +409,7 @@ class OmrChat(ChatKitServer[Context]):
             prior_draft = last['kern'] if last and last['kern'] != normalized else None
             reply = await run_in_threadpool(
                 proofread, context.image, context.page, normalized, request, prior_draft,
-                read_only=context.workspace == 'melody',
+                read_only=context.workspace == 'melody', annotations=context.annotations,
             )
             if context.workspace == 'melody':
                 reply.kern = None

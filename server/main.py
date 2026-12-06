@@ -433,13 +433,23 @@ def suggest_score_annotations(key: str, proposal: ProposalRequest, request: Requ
 
 def reader_chat_context(key, request, kern=None):
     owner = accounts.owner(request)
+    workspace = 'melody' if request.query_params.get('view') == 'melody' else 'reader'
+    groups = None
     if not re.fullmatch(r'local-(?:[0-9a-f]{64}|[0-9a-f-]{36})', key):
         score = find_score(key, owner)
-        if kern is None and request.method == 'POST':
-            kern = score.detail()['text']
-    workspace = 'melody' if request.query_params.get('view') == 'melody' else 'reader'
+        if request.method == 'POST' and request.url.path.endswith('/chat'):
+            detail = score.detail()
+            if kern is None:
+                kern = detail['text']
+            digest, _, saved_groups = annotations.fetch((owner, key, detail['revision']))
+            if saved_groups:
+                source = kern.removeprefix('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
+                if not source.endswith('\n'):
+                    source += '\n'
+                if kern == detail['text'] or hashlib.sha256(source.encode()).hexdigest() == digest:
+                    groups = saved_groups
     return Context(owner, workspace + ':' + key, 0, kern, workspace=workspace,
-                   inspire_available=bool(inspire_configuration()))
+                   inspire_available=bool(inspire_configuration()), annotations=groups)
 
 
 def assistant_state(context, **settings):

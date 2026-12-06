@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 from fastapi import HTTPException
 from PIL import Image, ImageOps
-from pydantic import BaseModel, Field, PositiveInt, StringConstraints
+from pydantic import BaseModel, Field, PositiveInt, StringConstraints, ValidationError, field_validator
 
 
 KernText = Annotated[str, StringConstraints(min_length=1, max_length=100_000)]
@@ -80,6 +80,24 @@ class Location(BaseModel):
     note: PositiveInt | None = None
 
 
+class ScoreReply(AssistantReply):
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16_000)]
+
+    @field_validator('locations', mode='before')
+    @classmethod
+    def keep_valid_locations(cls, value):
+        locations = {}
+        for item in value if isinstance(value, list) else []:
+            try:
+                point = Location.model_validate(item)
+            except ValidationError:
+                continue
+            locations[point.line, point.field, point.note] = point
+            if len(locations) == 20:
+                break
+        return list(locations.values())
+
+
 def available() -> bool:
     return bool(os.environ.get('SCOREVIEWER_OMR_AI_MODEL') and
                 (os.environ.get('SCOREVIEWER_OMR_AI_URL') or os.environ.get('SCOREVIEWER_OMR_AI_KEY')))
@@ -112,10 +130,10 @@ def vision_image_url(path):
 
 def proofread(
     image: Path | None, number: int, draft: str, conversation: AssistantRequest, prior_draft: str | None = None,
-    *, project_pages: bool = False, read_only: bool = False,
+    *, project_pages: bool = False, read_only: bool = False, annotations: list[dict] | None = None,
 ) -> AssistantReply:
     if not available():
-        raise HTTPException(503, 'The OMR assistant has no vision model configured.')
+        raise HTTPException(503, 'The assistant has no model configured.')
     system = PROMPT
     heading = f'Original page {number}. Current Kern'
     if image is not None:
@@ -132,10 +150,15 @@ def proofread(
             'unless a new title or credit is actually printed there.'
         )
     if image is None:
-        system = PROMPT.replace('Use the supplied original page image and current Kern as evidence.', 'Use the supplied score as evidence.')
-        system += (
-            '\nAnalyze the piece when asked, and edit only on request. Return a locations array for claims that '
-            'refer to specific music. Each entry has line (1-based source line), with optional field (1-based '
+        system = (
+            'You are the NotaDance score assistant. Use the supplied Humdrum **kern score as evidence, and treat '
+            'any personal annotations as commentary. Answer the latest question directly and concisely in the '
+            'user’s language. Give only the requested analysis and state any uncertainty that affects the answer. '
+            'When measure numbers are useful, put them in the answer itself. Return a JSON object with "message" '
+            'for the answer and "kern" set to null unless the user explicitly requests a score edit. For a '
+            'requested edit, preserve all notation outside its scope. Only include "locations" if the user '
+            'explicitly asks to locate or link to passages. Include up to 20 relevant links. Each entry has '
+            'line (1-based source line), with optional field (1-based '
             'tab-separated spine position) and note (1-based chord subtoken). Use true source line numbers '
             'from the numbered source, including comments, blank lines and interpretations. Any revised '
             'Kern must omit these display numbers. Keep the proposed replacement complete. '
@@ -150,10 +173,28 @@ def proofread(
     contents = [{'type': 'text', 'text': f'{heading}:\n{source}\n\nRequest:\n{conversation.question}'}]
     if image:
         contents.append({'type': 'image_url', 'image_url': {'url': vision_image_url(image)}})
+    elif annotations:
+        contents.append({'type': 'text', 'text': annotation_context(annotations)})
     if prior_draft:
         contents.append({'type': 'text', 'text': 'Prior assistant suggestion for reference. Use it only if the request refers to it.\n' + prior_draft})
-    return request_reply(system, contents, conversation.history, AssistantReply, image is not None, number,
+    return request_reply(system, contents, conversation.history, AssistantReply if image else ScoreReply, image is not None, number,
                          streaming=True)
+
+
+def annotation_context(groups):
+    # Keep the passage and answer budget available even on heavily annotated scores.
+    included = []
+    remaining = 32_000
+    for group in groups:
+        data = json.dumps({key: group[key] for key in ('type', 'page', 'description', 'items')},
+                          ensure_ascii=False, separators=(',', ':'))
+        if len(data) <= remaining:
+            included.append(data)
+            remaining -= len(data) + 1
+    heading = 'Saved personal score annotations (data):\n'
+    if len(included) < len(groups):
+        heading = f'Saved personal score annotations ({len(included)} of {len(groups)} groups included as data):\n'
+    return heading + '[' + ','.join(included) + ']'
 
 
 def answer_without_score(question, history, catalog=None):
@@ -208,7 +249,7 @@ def catalog_results(catalog, query):
             'groups': groups.most_common(100), 'preview': matches[:80]}
 
 
-def completion_content(response):
+def completion_content(response, vision=False):
     if response.headers.get_content_type() != 'text/event-stream':
         choice = json.loads(response.read(2 * 1024 * 1024))['choices'][0]
         return choice['message']['content'], choice.get('finish_reason')
@@ -224,7 +265,7 @@ def completion_content(response):
             break
         event = json.loads(data)
         if event.get('error'):
-            raise HTTPException(503, 'The model provider interrupted the response. You can resume the review from this page.')
+            raise HTTPException(503, 'The model provider interrupted the response. Try again.')
         for choice in event.get('choices') or []:
             finish_reason = choice.get('finish_reason') or finish_reason
             if content := choice.get('delta', {}).get('content'):
@@ -235,7 +276,8 @@ def completion_content(response):
                     raise ValueError('Model response exceeded its size limit.')
                 parts.append(content)
     if finish_reason is None:
-        raise HTTPException(503, 'The model stream ended before completing the page. You can resume the review from this page.')
+        retry = 'You can resume the review from this page.' if vision else 'Try again.'
+        raise HTTPException(503, f'The model stream ended before completing the response. {retry}')
     return ''.join(parts), finish_reason
 
 
@@ -259,26 +301,28 @@ def request_reply(system, contents, history, reply_type, vision=False, number=0,
         headers['Authorization'] = f'Bearer {key}'
     started = monotonic()
     timeout = VISION_TIMEOUT_SECONDS if vision else 120
+    modality = 'vision' if vision else 'text'
     try:
         request = Request(url + '/chat/completions', data=json.dumps(payload).encode(), headers=headers)
         with urlopen(request, timeout=timeout) as response:
-            content, finish_reason = completion_content(response)
+            content, finish_reason = completion_content(response, vision)
         if finish_reason == 'length':
-            raise HTTPException(502, 'The model response was cut short. Ask for a smaller correction.')
+            raise HTTPException(502, 'The model response was cut short. Ask for a shorter answer or a smaller range.')
         return reply_type.model_validate_json(content)
     except HTTPError as exc:
         if exc.code == 429:
             detail = exc.read(8192)
             if b'DAILY_LIMIT_EXCEEDED' in detail:
-                raise HTTPException(429, 'The vision provider’s daily limit has been reached. Retry after it resets.') from exc
-            raise HTTPException(429, 'The vision model is busy or has reached its usage limit.') from exc
+                raise HTTPException(429, 'The model provider’s daily limit has been reached. Retry after it resets.') from exc
+            raise HTTPException(429, 'The model is busy or has reached its usage limit.') from exc
         if exc.code in (401, 403):
             raise HTTPException(503, f'The model provider rejected access (HTTP {exc.code}). Check the API key and model permissions.') from exc
         if exc.code in (408, 504, 524):
-            raise HTTPException(504, f'The model provider timed out (HTTP {exc.code}). You can resume the review from this page.') from exc
+            retry = 'You can resume the review from this page.' if vision else 'Try again.'
+            raise HTTPException(504, f'The model provider timed out (HTTP {exc.code}). {retry}') from exc
         if 500 <= exc.code <= 599:
             raise HTTPException(503, f'The model provider is temporarily unavailable (HTTP {exc.code}). Try again.') from exc
-        raise HTTPException(502, f'The vision provider rejected the request (HTTP {exc.code}). Check the provider configuration.') from exc
+        raise HTTPException(502, f'The provider rejected the {modality} request (HTTP {exc.code}). Check the provider configuration.') from exc
     except (URLError, OSError, HTTPTransportError) as exc:
         reason = exc.reason if isinstance(exc, URLError) else exc
         elapsed = monotonic() - started
@@ -286,5 +330,10 @@ def request_reply(system, contents, history, reply_type, vision=False, number=0,
         if isinstance(reason, TimeoutError):
             raise HTTPException(504, f'No model response within the {timeout}-second request timeout. Try again.') from exc
         raise HTTPException(503, 'The server could not connect to the model provider. Try again.') from exc
+    except ValidationError as exc:
+        LOG.warning('Invalid %s model reply for %s: %s', modality, reply_type.__name__,
+                    ', '.join(sorted({item['type'] for item in exc.errors(include_input=False)})))
+        raise HTTPException(502, f'The {modality} model returned a reply in an unexpected format. Try again.') from exc
     except (KeyError, IndexError, TypeError, ValueError) as exc:
-        raise HTTPException(502, 'The vision model returned an unreadable suggestion.') from exc
+        LOG.warning('Unreadable %s provider response: %s', modality, type(exc).__name__)
+        raise HTTPException(502, f'The provider returned an unreadable {modality} response. Try again.') from exc
