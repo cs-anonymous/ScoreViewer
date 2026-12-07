@@ -481,6 +481,19 @@ function followScoreViewport(milliseconds, {force = false, playing = false, ids,
   });
 }
 
+function resizeReaderScoreViewport(oldHeight) {
+  const scroller = scoreScroller();
+  const page = scoreViewport.items[scoreViewport.preferredPage - 1]?.node;
+  const previousTop = scroller.scrollTop;
+  const fraction = page?.offsetHeight && (previousTop + oldHeight / 2 - page.offsetTop) / page.offsetHeight;
+  scoreViewport.suppressScroll = performance.now() + 160;
+  if (InputVisible) EDITOR.resize();
+  updateScoreViewportSizes();
+  if (previousTop && Number.isFinite(fraction)) {
+    scroller.scrollTop = page.offsetTop + fraction * page.offsetHeight - scroller.clientHeight / 2;
+  }
+}
+
 function applyScoreViewportMode() {
   const output = document.querySelector("#output");
   output.dataset.readingMode = scoreViewerOptions.readingMode;

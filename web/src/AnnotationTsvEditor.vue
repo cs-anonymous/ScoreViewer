@@ -7,7 +7,9 @@ import { defaultKeymap, history, historyKeymap, insertTab } from '@codemirror/co
 import { searchKeymap } from '@codemirror/search'
 import { annotationTsvLines } from './annotationTsv.js'
 
-const props = defineProps({ text: String, savedText: String, readonly: Boolean, selectedGroup: String, diff: Array })
+const props = defineProps({
+  text: String, savedText: String, readonly: Boolean, selectedGroup: String, diff: Array, groupNames: Map,
+})
 const emit = defineEmits(['change', 'select-group', 'locate-group'])
 const host = ref(null)
 const presentationChanged = StateEffect.define()
@@ -20,8 +22,8 @@ let reviewMode = false
 
 const review = computed(() => {
   if (!props.diff) return null
-  const saved = annotationTsvLines(props.savedText)
-  const proposed = annotationTsvLines(props.text)
+  const saved = annotationTsvLines(props.savedText, props.groupNames)
+  const proposed = annotationTsvLines(props.text, props.groupNames)
   let oldRow = 0, newRow = 0
   return props.diff.flatMap(change => {
     const lines = change.value.replace(/\n$/, '').split('\n')
@@ -36,15 +38,15 @@ const review = computed(() => {
 })
 
 class ColorSwatch extends WidgetType {
-  constructor(group, color, disabled) {
+  constructor(heading, color, disabled) {
     super()
-    this.group = group
+    this.heading = heading
     this.color = color
     this.disabled = disabled
   }
 
   eq(other) {
-    return this.group === other.group && this.color === other.color && this.disabled === other.disabled
+    return this.heading === other.heading && this.color === other.color && this.disabled === other.disabled
   }
 
   toDOM(editor) {
@@ -54,14 +56,14 @@ class ColorSwatch extends WidgetType {
     input.value = this.color
     input.disabled = this.disabled
     input.title = this.disabled ? this.color : 'Change group color'
-    input.setAttribute('aria-label', 'Color for annotation group ' + this.group)
+    input.setAttribute('aria-label', 'Color for annotation group ' + this.heading)
     input.addEventListener('change', () => {
       if (editor.state.readOnly) return
       const line = editor.state.doc.lineAt(editor.posAtDOM(input))
       const row = editor.plugin(tsvPresentation).rows[line.number - 1]
-      if (row?.header && row.group === this.group) {
-        const from = line.from + row.fields.slice(0, 3).reduce((length, field) => length + field.value.length, 0)
-        const color = colorField.exec(row.fields[3].value)
+      if (row?.heading === this.heading && row.fields[2]) {
+        const from = line.from + row.fields[0].value.length + row.fields[1].value.length
+        const color = colorField.exec(row.fields[2].value)
         if (!color) return
         const start = from + color[1].length
         editor.dispatch({ changes: { from: start, to: start + color[2].length, insert: input.value } })
@@ -92,9 +94,9 @@ function decorations(editor, rows) {
       if (!field.value.length) continue
       const next = position + field.value.length
       ranges.push(Decoration.mark({ class: 'tsv-column-' + (field.column % 7) }).range(position, next))
-      const color = row.header && field.column === 3 && colorField.exec(field.value)
+      const color = row.header && field.column === 2 && colorField.exec(field.value)
       if (color) ranges.push(Decoration.widget({
-        widget: new ColorSwatch(row.group, color[2], editor.state.readOnly), side: -1,
+        widget: new ColorSwatch(row.heading, color[2], editor.state.readOnly), side: -1,
       }).range(position))
       position = next
     }
@@ -104,14 +106,14 @@ function decorations(editor, rows) {
 
 const tsvPresentation = ViewPlugin.fromClass(class {
   constructor(editor) {
-    this.rows = reviewMode ? review.value : annotationTsvLines(editor.state.doc.toString())
+    this.rows = reviewMode ? review.value : annotationTsvLines(editor.state.doc.toString(), props.groupNames)
     this.decorations = decorations(editor, this.rows)
   }
 
   update(update) {
     const refresh = update.transactions.some(transaction => transaction.effects.some(effect => effect.is(presentationChanged)))
     if (update.docChanged || refresh) {
-      this.rows = reviewMode ? review.value : annotationTsvLines(update.state.doc.toString())
+      this.rows = reviewMode ? review.value : annotationTsvLines(update.state.doc.toString(), props.groupNames)
     }
     if (update.docChanged || update.viewportChanged || refresh) this.decorations = decorations(update.view, this.rows)
   }

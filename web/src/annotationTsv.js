@@ -1,19 +1,19 @@
 export const ANNOTATION_TYPES = {
   fingering: { label: 'Fingering', color: '#2457A7', fields: ['target', 'digit', 'hand'] },
   warning: { label: 'Practice note', color: '#C62B37', fields: ['target', 'circle', 'accidental'] },
-  text: { label: 'Text or chord', color: '#7546A3', fields: ['target', 'role', 'text', 'placement', 'staff', 'offset'] },
+  text: { label: 'Text or chord', color: '#7546A3', fields: ['target', 'text', 'placement', 'staff', 'offset'] },
   melody_trace: { label: 'Melody trace', color: '#EBC746', fields: ['target'] },
   box: { label: 'Box', color: '#138A8E', fields: ['target'] },
 }
 
 const errorAt = (line, column, text) => new Error(`Line ${line}, column ${column} · ${text}`)
-const groupPattern = /^\[(\w+)\]$/
+const numberedGroup = /^\[((\w+)-([1-9]\d*))\]$/
 const hexColor = /^#[0-9a-f]{6}$/i
 const positiveInteger = /^[1-9]\d*$/
 const fractionPattern = /^\d{1,8}(?:\/[1-9]\d{0,7})?$/
 const datePattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/
 const fixedHeaders = ['!annotations', '!score_revision', '!kern_sha256']
-const itemDefaults = { role: 'text', placement: 'above', circle: false }
+const itemDefaults = { placement: 'above', circle: false }
 
 export function beatNumber(value = '') {
   const [numerator, denominator = 1] = String(value).split('/').map(Number)
@@ -51,15 +51,15 @@ function tsvRows(text) {
   return rows
 }
 
-export function annotationTsvLines(text) {
+export function annotationTsvLines(text, names) {
   let group = '', column = 0, quoted = false, startOfField = true
   return text.split('\n').map(line => {
-    let header = false
+    let heading = ''
     if (!quoted) {
-      const heading = /^("?)\[(\w+)\]\1\t("?)([A-Za-z0-9][\w.-]*)\3\t/.exec(line)
-      if (heading && Object.hasOwn(ANNOTATION_TYPES, heading[2])) {
-        group = heading[4]
-        header = true
+      const numbered = /^("?)\[(\w+-[1-9]\d*)\]\1\t/.exec(line)
+      if (numbered) {
+        heading = numbered[2]
+        group = names?.get(heading) ?? ''
       } else if (!line.trim() || line.startsWith('!')) group = ''
       column = 0
       startOfField = true
@@ -80,7 +80,7 @@ export function annotationTsvLines(text) {
       startOfField = false
     }
     fields.push({ column, value: line.slice(start) })
-    return { group, header, fields }
+    return { group, header: Boolean(heading), heading, fields }
   })
 }
 
@@ -89,16 +89,15 @@ function validateItem(group, item, row, layer, checkPage) {
   if (!target) throw errorAt(row, 1, 'This address is missing from the current score version.')
   if (checkPage && target.page !== group.page) throw errorAt(row, 1, `This address belongs to page ${target.page}.`)
   if (group.type === 'text') {
-    if (!['chord', 'text'].includes(item.role)) throw errorAt(row, 2, 'Use chord or text.')
-    if (!item.text.trim() || item.text.length > 2000) throw errorAt(row, 3, 'Enter 1–2000 characters.')
-    if (!['above', 'below'].includes(item.placement)) throw errorAt(row, 4, 'Use above or below.')
+    if (!item.text.trim() || item.text.length > 2000) throw errorAt(row, 2, 'Enter 1–2000 characters.')
+    if (!['above', 'below'].includes(item.placement)) throw errorAt(row, 3, 'Use above or below.')
     if (target.kind === 'measure') {
       const length = target.staves[item.staff]
-      if (!length) throw errorAt(row, 5, 'Choose a staff in this measure.')
+      if (!length) throw errorAt(row, 4, 'Choose a staff in this measure.')
       if (!fractionPattern.test(item.offset) || beatNumber(item.offset) >= beatNumber(length)) {
-        throw errorAt(row, 6, 'Enter a beat offset within this measure.')
+        throw errorAt(row, 5, 'Enter a beat offset within this measure.')
       }
-    } else if (item.staff || item.offset) throw errorAt(row, 5, 'Leave staff and beat empty for this address.')
+    } else if (item.staff || item.offset) throw errorAt(row, 4, 'Leave staff and beat empty for this address.')
   } else if (target.kind !== 'note') {
     throw errorAt(row, 1, 'Choose an individual note.')
   }
@@ -118,9 +117,9 @@ function validateItem(group, item, row, layer, checkPage) {
   }
 }
 
-export function parseAnnotationTsv(text, layer, checkPage = true) {
+export function parseAnnotationTsv(text, layer, names = new Map(), checkPage = true) {
   const rows = tsvRows(text)
-  const required = ['1', layer.score_revision, layer.kern_sha256]
+  const required = ['2', layer.score_revision, layer.kern_sha256]
   for (const [i, header] of fixedHeaders.entries()) {
     const row = rows[i]
     if (!row || row.fields.length !== 2 || row.fields[0] !== header || row.fields[1] !== required[i]) {
@@ -128,21 +127,31 @@ export function parseAnnotationTsv(text, layer, checkPage = true) {
     }
   }
   const groups = [], ids = new Set()
-  let group, start
+  let group, start, defaultRole
   for (const { line, fields } of rows.slice(3)) {
-    if (groupPattern.test(fields[0])) {
+    if (fields[0].startsWith('[')) {
       if (group && !group.items.length) throw errorAt(start, 1, 'Add at least one entry to this group.')
-      const [heading, id, page, color, updatedAt, source, description] = fields
-      const type = groupPattern.exec(heading)[1]
-      if (!Object.hasOwn(ANNOTATION_TYPES, type) || fields.length !== 7) throw errorAt(line, 1, 'Expected a group type and six fields.')
-      if (!/^[\w][\w.-]{0,95}$/.test(id) || id.startsWith('_') || ids.has(id)) throw errorAt(line, 2, 'Use a unique group ID.')
-      if (!positiveInteger.test(page) || !Number.isSafeInteger(Number(page))) throw errorAt(line, 3, 'Enter a positive page number.')
-      if (!hexColor.test(color)) throw errorAt(line, 4, 'Use a hex color such as #2457A7.')
-      if (updatedAt && (!datePattern.test(updatedAt) || !Number.isFinite(Date.parse(updatedAt)))) throw errorAt(line, 5, 'Use a timestamp with time zone.')
-      if (!['manual', 'assistant'].includes(source)) throw errorAt(line, 6, 'Use manual or assistant.')
-      if (description.length > 2000) throw errorAt(line, 7, 'Use at most 2000 characters.')
+      const heading = numberedGroup.exec(fields[0])
+      if (!heading || fields.length !== 6) {
+        throw errorAt(line, 1, 'Expected a heading such as [text-1] and five more columns.')
+      }
+      const [, name, kind, ordinal] = heading
+      const number = Number(ordinal)
+      const type = kind === 'chord' ? 'text' : kind
+      const id = names.get(name) ?? crypto.randomUUID()
+      if (!Object.hasOwn(ANNOTATION_TYPES, type) || !Number.isSafeInteger(number) || ids.has(id)) {
+        throw errorAt(line, 1, 'Use a known annotation type and a unique group number.')
+      }
+      const [, page, color, updatedAt, source, description] = fields
+      if (!positiveInteger.test(page) || !Number.isSafeInteger(Number(page))) throw errorAt(line, 2, 'Enter a positive page number.')
+      if (!hexColor.test(color)) throw errorAt(line, 3, 'Use a hex color such as #2457A7.')
+      if (updatedAt && (!datePattern.test(updatedAt) || !Number.isFinite(Date.parse(updatedAt)))) throw errorAt(line, 4, 'Use a timestamp with time zone.')
+      if (!['manual', 'assistant'].includes(source)) throw errorAt(line, 5, 'Use manual or assistant.')
+      if (description.length > 2000) throw errorAt(line, 6, 'Use at most 2000 characters.')
+      names.set(name, id)
+      defaultRole = kind
       ids.add(id)
-      group = { type, id, page: Number(page), color, updated_at: updatedAt || null, source, description, items: [] }
+      group = { type, id, number, page: Number(page), color, updated_at: updatedAt || null, source, description, items: [] }
       start = line
       groups.push(group)
       continue
@@ -158,7 +167,8 @@ export function parseAnnotationTsv(text, layer, checkPage = true) {
       if (!/^[01]$/.test(item.circle)) throw errorAt(line, 2, 'Use 1 or 0 for the circle.')
       item.circle = item.circle === '1'
     } else if (group.type === 'text') {
-      if (item.staff && !positiveInteger.test(item.staff)) throw errorAt(line, 5, 'Enter a staff number.')
+      item.role = defaultRole
+      if (item.staff && !positiveInteger.test(item.staff)) throw errorAt(line, 4, 'Enter a staff number.')
       item.staff = item.staff ? Number(item.staff) : null
       item.offset ||= null
     }
@@ -178,13 +188,43 @@ function row(fields) {
   }).join('\t')
 }
 
-export function formatAnnotationTsv(layer, groups) {
-  const header = [['!annotations', '1'], ['!score_revision', layer.score_revision], ['!kern_sha256', layer.kern_sha256]]
+export function formatAnnotationTsv(layer, groups, names = new Map()) {
+  const header = [['!annotations', '2'], ['!score_revision', layer.score_revision], ['!kern_sha256', layer.kern_sha256]]
+  const byId = new Map()
+  const nextNumber = new Map()
+  for (const [name, id] of names) {
+    const [type, number] = name.split('-')
+    byId.set(type + ':' + id, name)
+    nextNumber.set(type, Math.max(nextNumber.get(type) ?? 1, Number(number) + 1))
+  }
+  const typeOf = group => group.type === 'text' && group.items.every(item => item.role === 'chord') ? 'chord' : group.type
+  for (const group of groups) {
+    if (!group.number) continue
+    const type = typeOf(group)
+    const name = type + '-' + group.number
+    if (!names.has(name) || names.get(name) === group.id) {
+      names.set(name, group.id)
+      byId.set(type + ':' + group.id, name)
+    }
+    nextNumber.set(type, Math.max(nextNumber.get(type) ?? 1, group.number + 1))
+  }
   const blocks = groups.map(group => {
     const fields = ANNOTATION_TYPES[group.type].fields
+    const type = typeOf(group)
+    if (type === 'text' && group.items.some(item => item.role === 'chord')) throw new Error('Put chord labels in a separate group.')
+    const key = type + ':' + group.id
+    let name = byId.get(key)
+    if (!name) {
+      let number = nextNumber.get(type) ?? 1
+      if (!Number.isSafeInteger(number)) number = 1
+      while (names.has(type + '-' + number)) number++
+      name = type + '-' + number
+      names.set(name, group.id)
+      nextNumber.set(type, number + 1)
+    }
     return [
-      row([`[${group.type}]`, group.id, group.page, group.color, group.updated_at, group.source, group.description]),
-      ...group.items.map(item => row(fields.map(name => item[name] ?? itemDefaults[name]))),
+      row([`[${name}]`, group.page, group.color, group.updated_at, group.source, group.description]),
+      ...group.items.map(item => row(fields.map(field => item[field] ?? itemDefaults[field]))),
     ].join('\n')
   })
   return [header.map(row).join('\n'), ...blocks].join('\n\n') + '\n'

@@ -13,7 +13,7 @@ from .annotations import score_index
 from .omr_assistant import AssistantRequest, LocationReply, propose_kern
 from .omr_chat import Context
 from .reader_agent import FormMeasureText, NoteText, respond_to_reader
-from .test_annotations import KERN
+from .test_annotations import CHORD, KERN
 
 
 class LocationTests(TestCase):
@@ -26,6 +26,26 @@ class LocationTests(TestCase):
 
 
 class MuseAgentModelTests(IsolatedAsyncioTestCase):
+    async def test_raw_tsv_tool_keeps_existing_group_identity_with_numbered_headings(self):
+        group = {**CHORD, 'number': 7, 'source': 'assistant', 'description': 'Harmony'}
+        context = Context('owner', 'score', kern=KERN, saved_kern=KERN, revision='a' * 64,
+                          annotation_revision=1, saved_annotations=[group])
+
+        async def model(instructions, prompt, history, *, tools, emit):
+            by_name = {tool.__name__: tool for tool in tools}
+            response = await by_name['read_annotation_groups'](role='chord', as_tsv=True)
+            tsv = response['tsv']
+            self.assertIn('[chord-7]\t1\t#7546A3', tsv)
+            self.assertIn('\tF/A\t', tsv)
+            result = await by_name['stage_annotation_tsv'](tsv.replace('#7546A3', '#008000'))
+            self.assertEqual(result['staged_groups'], 1)
+            return 'Harmony updated.'
+
+        with patch('server.reader_agent.run_agent', side_effect=model):
+            _, artifact = await respond_to_reader(context, KERN, 'Change the harmony color', [], None, None)
+        changed, = artifact['annotate']['groups']
+        self.assertEqual((changed['id'], changed['number'], changed['color']), (group['id'], 7, '#008000'))
+
     async def test_form_analysis_only_uses_annotation_tools_when_selected(self):
         index = score_index(KERN)
         context = Context('owner', 'score', kern=KERN, saved_kern=KERN, revision='a' * 64, annotation_revision=0)

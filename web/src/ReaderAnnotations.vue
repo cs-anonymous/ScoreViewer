@@ -26,6 +26,7 @@ const fingeringSize = computed(() => fingeringSizes.includes(props.fingeringSize
 const layer = shallowRef(null)
 const groups = ref([])
 const raw = ref('')
+const groupNames = shallowRef(new Map())
 const savedTsv = ref('')
 const tsvEditor = ref(null)
 const loading = ref(false)
@@ -88,6 +89,8 @@ const canSave = computed(() => editable.value && !saving.value)
 const canEdit = computed(() => editable.value && !preview.value && !reviewing.value)
 const isDirty = computed(() => Boolean(layer.value && raw.value !== savedTsv.value))
 const activeGroup = computed(() => groups.value.find(group => group.id === selectedGroup.value))
+const canAppend = computed(() => activeGroup.value?.type === tool.value && selection.value.length > 0 &&
+  (tool.value !== 'text' || activeGroup.value.items.every(item => (item.role ?? 'text') === role.value)))
 const measures = computed(() => layer.value?.measures ?? [])
 const pageCount = computed(() => layer.value?.page_count || 0)
 const validPages = computed(() => Number.isInteger(pageFrom.value) && Number.isInteger(pageThrough.value) &&
@@ -116,7 +119,7 @@ const recolored = computed(() => {
 const colorOnly = computed(() => {
   const prior = new Map(previousGroups.value.map(group => [group.id, group]))
   return new Set(additions.value.filter(group => recolored.value.has(group.id) &&
-    format(layer.value, [group]) === format(layer.value, [{ ...prior.get(group.id), color: group.color }]))
+    format(layer.value, [{ ...group, number: 1 }]) === format(layer.value, [{ ...prior.get(group.id), number: 1, color: group.color }]))
     .map(group => group.id))
 })
 const proposedGroups = computed(() => {
@@ -136,8 +139,8 @@ const proposedGroups = computed(() => {
 })
 const shownGroups = computed(() => preview.value ? proposedGroups.value : groups.value)
 const filteredGroups = computed(() => shownGroups.value.filter(group => !filter.value || group.type === filter.value))
-const proposedTsv = computed(() => preview.value ? format(layer.value, proposedGroups.value) : raw.value)
-const reviewBase = computed(() => preview.value ? format(layer.value, layer.value.groups) : '')
+const proposedTsv = computed(() => preview.value ? format(layer.value, proposedGroups.value, groupNames.value) : raw.value)
+const reviewBase = computed(() => preview.value ? format(layer.value, layer.value.groups, groupNames.value) : '')
 const tsvDiff = computed(() => preview.value ? lineChanges(reviewBase.value, proposedTsv.value) : [])
 const saveStatus = computed(() => {
   if (!layer.value || layer.value.score_revision !== props.score?.revision) return ''
@@ -189,7 +192,7 @@ function rememberDraft() {
   if (!score || !layer.value) return
   score.annotationDrafts ??= {}
   const revision = layer.value.score_revision
-  if (isDirty.value) score.annotationDrafts[revision] = { text: raw.value, revision: draftRevision.value }
+  if (isDirty.value) score.annotationDrafts[revision] = { text: raw.value, revision: draftRevision.value, names: new Map(groupNames.value) }
   else delete score.annotationDrafts[revision]
 }
 
@@ -212,6 +215,7 @@ async function load([id, revision], prior) {
   loadRequest = request
   layer.value = null
   raw.value = ''
+  groupNames.value = new Map()
   savedTsv.value = ''
   groups.value = []
   selection.value = []
@@ -238,10 +242,11 @@ async function load([id, revision], prior) {
     layer.value = result
     groups.value = result.groups
     draftRevision.value = result.revision
-    raw.value = savedTsv.value = format(result, result.groups)
+    const draft = props.score.annotationDrafts?.[revision]
+    groupNames.value = new Map(draft?.names)
+    raw.value = savedTsv.value = format(result, result.groups, groupNames.value)
     pageFrom.value = Math.min(pageFrom.value || 1, result.page_count)
     pageThrough.value = Math.min(pageThrough.value || pageFrom.value, result.page_count)
-    const draft = props.score.annotationDrafts?.[revision]
     if (draft) {
       if (draft.revision !== result.revision) message.value = 'This draft is based on an older annotation revision.'
       draftRevision.value = draft.revision
@@ -270,7 +275,7 @@ function updateTsv(text) {
   raw.value = text
   saveProblem.value = ''
   try {
-    groups.value = parse(text, layer.value)
+    groups.value = parse(text, layer.value, groupNames.value)
     syntax.value = ''
   } catch (error) {
     syntax.value = error.message
@@ -279,7 +284,7 @@ function updateTsv(text) {
 }
 
 function changeGroups(value) {
-  updateTsv(format(layer.value, value))
+  updateTsv(format(layer.value, value, groupNames.value))
 }
 
 function currentTemplate() {
@@ -354,8 +359,9 @@ function addGroup(measure = false) {
         if (selectedId === part.id) selectedId = existing.id
       }
     }
-    parse(format(layer.value, next), layer.value)
-    changeGroups(next)
+    const text = format(layer.value, next, groupNames.value)
+    parse(text, layer.value, groupNames.value)
+    updateTsv(text)
     selection.value = []
     void selectGroup(selectedId)
     problem.value = ''
@@ -365,7 +371,7 @@ function addGroup(measure = false) {
 }
 
 function appendToGroup() {
-  if (!canEdit.value || syntax.value || !activeGroup.value || activeGroup.value.type !== tool.value) return
+  if (!canEdit.value || syntax.value || !canAppend.value) return
   try {
     const group = activeGroup.value
     const items = [...group.items, ...entries().filter(item => !group.items.some(old => old.target === item.target))]
@@ -380,7 +386,7 @@ function appendToGroup() {
 
 function repairPages() {
   try {
-    const split = parse(raw.value, layer.value, false).flatMap(group => splitAnnotationGroup(group, layer.value.targets))
+    const split = parse(raw.value, layer.value, groupNames.value, false).flatMap(group => splitAnnotationGroup(group, layer.value.targets))
     changeGroups(split)
   } catch (error) {
     problem.value = error.message
@@ -427,7 +433,7 @@ async function persist(batch, acceptPreview) {
   saving.value = true
   saveProblem.value = ''
   try {
-    const checked = parse(format(base, batch), base)
+    const checked = parse(format(base, batch, groupNames.value), base, groupNames.value)
     const result = await (await api(url, body('PUT', {
       score_revision: base.score_revision, kern_sha256: base.kern_sha256, revision, groups: checked,
     }))).json()
@@ -441,7 +447,7 @@ async function persist(batch, acceptPreview) {
     }
     layer.value = { ...base, ...result }
     draftRevision.value = result.revision
-    savedTsv.value = acceptPreview ? format(layer.value, result.groups) : text
+    savedTsv.value = acceptPreview ? format(layer.value, result.groups, groupNames.value) : text
     if (acceptPreview) updateTsv(savedTsv.value)
     else rememberDraft()
     return true
@@ -476,7 +482,7 @@ watch([() => artifact.value?.id, layer], () => {
   reviewProblem.value = ''
   if (!matchingLayer.value) return
   try {
-    proposals.value = parse(format(layer.value, artifact.value.groups), layer.value)
+    proposals.value = parse(format(layer.value, artifact.value.groups, groupNames.value), layer.value, groupNames.value)
     removals.value = layer.value.groups.filter(group => artifact.value.remove_group_ids?.includes(group.id))
   } catch (error) {
     reviewProblem.value = error.message
@@ -549,7 +555,7 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
 <template>
   <section v-show="open" class="annotation-panel" aria-label="Score annotations" @keydown="handleShortcut">
     <AnnotationTsvEditor v-if="layer" ref="tsvEditor" :text="proposedTsv" :saved-text="reviewBase"
-      :diff="preview ? tsvDiff : null" :readonly="!canEdit" :selected-group="selectedGroup"
+      :diff="preview ? tsvDiff : null" :readonly="!canEdit" :selected-group="selectedGroup" :group-names="groupNames"
       @change="updateTsv" @select-group="selectedGroup = $event" @locate-group="locateGroup" />
     <div v-if="loading || !score.id || blocked || problem || saveProblem || message || syntax" class="annotation-editor-status">
       <p v-if="loading" role="status">Loading score addresses…</p>
@@ -615,7 +621,7 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
               <button v-if="tool === 'text' && entryMode === 'beat'" class="primary" type="button" @click="addGroup(true)">Add at beat</button>
               <button v-else class="primary" type="button" title="Select notes on the score. Shift-click an annotated note to select it."
                 :disabled="!selection.length" @click="addGroup()">Add group</button>
-              <button v-if="activeGroup?.type === tool && selection.length" class="secondary" type="button" @click="appendToGroup">Add to group</button>
+              <button v-if="canAppend" class="secondary" type="button" @click="appendToGroup">Add to group</button>
               <button v-if="selection.length" class="text-button" type="button" @click="selection = []">Clear selection</button>
               <small v-if="selection.length" role="status">{{ selection.length }} selected</small>
             </div>

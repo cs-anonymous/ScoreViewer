@@ -246,7 +246,8 @@ function connectScoreViewer() {
         return {...scoreViewerPage};
       });
     }),
-    setOptions({showSource, sourceOnly, compactSource, breaks, zoom, readingMode, pagesPerRow, paper, fontSize, editorFontSize} = {}) {
+    setOptions({showSource, sourceOnly, compactSource, breaks, zoom, readingMode, pagesPerRow, paper, fontSize, editorFontSize,
+      readerSplit, readerStacked} = {}) {
       let changed = false;
       let viewportChanged = false;
       if (scoreViewerEmbedded && typeof compactSource === "boolean" && compactSource !== scoreViewerOptions.compactSource) {
@@ -259,7 +260,14 @@ function connectScoreViewer() {
       if (scoreViewerEmbedded && typeof sourceOnly === "boolean") {
         document.body.classList.toggle("scoreviewer-source-only", sourceOnly);
       }
-      if (typeof showSource === "boolean" && showSource !== InputVisible) {
+      if (scoreViewportSourceSync && Number.isFinite(readerSplit)) {
+        document.body.classList.add("scoreviewer-managed-reader");
+        document.body.classList.toggle("scoreviewer-reader-stacked", Boolean(readerStacked));
+        document.body.style.setProperty("--reader-split-size", readerSplit + "%");
+        InputVisible = Boolean(showSource);
+        document.body.classList.toggle("scoreviewer-source-hidden", !InputVisible);
+        if (InputVisible) EDITOR.resize();
+      } else if (typeof showSource === "boolean" && showSource !== InputVisible) {
         if (!showSource) {
           const input = document.querySelector("#input");
           input.style.width = (input.clientWidth || Math.min(400, window.innerWidth * 0.42)) + "px";

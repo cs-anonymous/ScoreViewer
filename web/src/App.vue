@@ -39,6 +39,12 @@ const annotationSettings = ref(null)
 const annotationComposer = ref(null)
 const annotationReview = ref(null)
 const annotationChatOpen = ref(false)
+const readerStackQuery = matchMedia('(max-width: 720px)')
+const readerStacked = ref(readerStackQuery.matches)
+const readerSplitDraft = ref(null)
+const readerSplitMin = 20
+const readerSplitMax = 65
+let readerDrag
 const assistantDock = ref(null)
 const scoreAssistant = ref(null)
 const assistantOpen = ref(false)
@@ -137,6 +143,8 @@ const annotationsPane = computed(() => Boolean(!melodyRoute.value && !focus.valu
   current.value && !current.value.agentPreview))
 const kernPane = computed(() => Boolean(!melodyRoute.value && current.value && (current.value.agentPreview ||
   (!focus.value && !annotationsPane.value && (current.value.agentSource || preferences.value.showSource)))))
+const readerPanelOpen = computed(() => kernPane.value || annotationsPane.value)
+const readerSplit = computed(() => readerSplitDraft.value ?? clampReaderSplit(preferences.value.editorSplit))
 watch(() => current.value?.key, () => { annotationChatOpen.value = false })
 
 const readerWorkspace = computed(() => {
@@ -206,6 +214,10 @@ function setPageSettings(scope, settings) {
 }
 
 function changePanelSettings(change) {
+  if (settingsSection.value === 'reader' && current.value && Object.hasOwn(change, 'showSource')) {
+    toggleSource(change.showSource)
+    return
+  }
   setPageSettings(settingsSection.value, change)
 }
 
@@ -229,6 +241,7 @@ function bridge() {
 function applyPreferences() {
   if (ready.value && reader.value && !melodyRoute.value) bridge()?.setOptions?.({
     showSource: kernPane.value,
+    readerSplit: readerPanelOpen.value ? readerSplit.value : 0, readerStacked: readerStacked.value,
     compactSource: preferences.value.compactSource,
     breaks: preferences.value.breaks, zoom: preferences.value.zoom,
     readingMode: preferences.value.readingMode, pagesPerRow: preferences.value.pagesPerRow, paper: 'light',
@@ -298,11 +311,10 @@ const audio = usePlayback({ getMidi, getStartTime: () => position.value, onTime:
 watch(rate, value => audio.setRate(value), { immediate: true })
 watch(() => globalSettings.value.rate, value => { rate.value = value })
 watch(soundFont, file => audio.setSoundFont(file))
-watch(() => [
-  preferences.value.showSource, preferences.value.compactSource, preferences.value.breaks, preferences.value.zoom,
-  preferences.value.readingMode, preferences.value.pagesPerRow,
+watch([kernPane, annotationsPane, readerSplit, readerStacked,
+  () => preferences.value.compactSource, () => preferences.value.breaks, () => preferences.value.zoom,
+  () => preferences.value.readingMode, () => preferences.value.pagesPerRow,
 ], applyPreferences)
-watch(kernPane, applyPreferences)
 
 function movePosition(seconds, moveScore = false, anchor) {
   position.value = Math.max(0, Math.min(duration.value, seconds))
@@ -410,6 +422,49 @@ function toggleAssistant(open = !assistantOpen.value) {
     assistantExpanded.value = false
     annotationChatOpen.value = false
   }
+}
+
+function clampReaderSplit(value) {
+  return Number.isFinite(value)
+    ? Math.min(readerSplitMax, Math.max(readerSplitMin, Math.round(value)))
+    : READER_DEFAULTS.editorSplit
+}
+
+function updateReaderStack(event) {
+  readerStacked.value = event.matches
+}
+
+function startReaderResize(event) {
+  if (event.button !== 0) return
+  const frame = editor.value.getBoundingClientRect()
+  readerDrag = readerStacked.value
+    ? { start: event.clientY, size: frame.height }
+    : { start: event.clientX, size: frame.width }
+  readerDrag.ratio = readerSplit.value
+  readerSplitDraft.value = readerSplit.value
+  event.currentTarget.setPointerCapture(event.pointerId)
+}
+
+function resizeReader(event) {
+  if (!readerDrag?.size || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+  const coordinate = readerStacked.value ? event.clientY : event.clientX
+  readerSplitDraft.value = clampReaderSplit(readerDrag.ratio + (coordinate - readerDrag.start) / readerDrag.size * 100)
+}
+
+function finishReaderResize() {
+  if (readerSplitDraft.value !== null && readerSplitDraft.value !== readerDrag.ratio) {
+    setReader({ editorSplit: readerSplitDraft.value })
+  }
+  readerSplitDraft.value = null
+  readerDrag = null
+}
+
+function resizeReaderWithKeyboard(event) {
+  const [decrease, increase] = readerStacked.value ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight']
+  const sizes = { [decrease]: readerSplit.value - 3, [increase]: readerSplit.value + 3, Home: readerSplitMin, End: readerSplitMax }
+  if (!Object.hasOwn(sizes, event.key)) return
+  event.preventDefault()
+  setReader({ editorSplit: clampReaderSplit(sizes[event.key]) })
 }
 
 function startAssistantResize(event) {
@@ -825,6 +880,7 @@ async function locateScoreReference({ line, field, note, signature }) {
     return
   }
   tab.agentSource = true
+  annotationsOpen.value = false
   applyPreferences()
   await bridge()?.locate(line, field, note)
 }
@@ -1247,6 +1303,7 @@ watch(editor, frame => {
 })
 
 onMounted(async () => {
+  readerStackQuery.addEventListener('change', updateReaderStack)
   addEventListener('message', receive)
   addEventListener('popstate', updateRoute)
   addEventListener('keydown', keydown)
@@ -1262,6 +1319,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  readerStackQuery.removeEventListener('change', updateReaderStack)
   clearTimeout(startupTimer)
   clearTimeout(zoomTimer)
   clearTimeout(readerWorkspaceTimer)
@@ -1375,7 +1433,10 @@ onBeforeUnmount(() => {
       @open-score="openScore" @open-agent="selectAgentThread" @deleted="clearDeletedThread" />
 
     <main v-show="reader" class="reader">
-      <div class="score-stage" :class="{ 'empty-stage': !current, 'melody-mode': melodyRoute, 'annotation-split': annotationsPane }">
+      <div class="score-stage" :class="{
+        'empty-stage': !current, 'melody-mode': melodyRoute, 'reader-split': readerPanelOpen,
+        'reader-stacked': readerStacked, 'reader-resizing': readerSplitDraft !== null,
+      }" :style="{ '--reader-split-size': readerSplit + '%' }">
       <div v-if="current && ((!melodyRoute && renderProblem) || audio.state.error)" class="notice warning reader-notice" role="alert">
         <span>{{ audio.state.error || renderProblem }}</span>
         <button v-if="!melodyRoute && renderProblem && !kernPane" class="text-button" type="button" @click="toggleSource(true)">Open source</button>
@@ -1391,6 +1452,11 @@ onBeforeUnmount(() => {
           @agent-stop="scoreAssistant?.stop()" @inspect-group="openAnnotations" />
         <iframe ref="editor" class="reader-engine" :class="{ 'reader-engine-background': melodyRoute }"
           src="/vhv/?scoreviewer=1&workspace=reader" title="Humdrum score editor" allow="autoplay" :aria-hidden="!current || melodyRoute" :tabindex="melodyRoute ? -1 : undefined" />
+        <div v-if="readerPanelOpen" class="reader-divider" role="separator" tabindex="0" aria-label="Resize editor"
+          :aria-orientation="readerStacked ? 'horizontal' : 'vertical'" :aria-valuemin="readerSplitMin"
+          :aria-valuemax="readerSplitMax" :aria-valuenow="readerSplit"
+          @pointerdown="startReaderResize" @pointermove="resizeReader" @lostpointercapture="finishReaderResize"
+          @keydown="resizeReaderWithKeyboard"></div>
         <div v-if="melodyRoute && current" class="melody-workspace">
           <MelodyPage :text="current?.text" :settings="pageSettings.melody" :position="position"
             :playing="audio.state.playing" :timeline="performance?.timeline" :recording-selected="Boolean(performance)"

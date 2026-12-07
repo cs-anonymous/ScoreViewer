@@ -2,6 +2,7 @@ import json
 import tempfile
 import asyncio
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -63,12 +64,39 @@ class AnnotationTests(unittest.TestCase):
         revision = 'a' * 64
         chord = {**CHORD, 'color': '#008000', 'description': 'Harmony\n"Opening"\tA', 'source': 'assistant'}
         document = format_tsv(revision, self.index['digest'], [chord])
-        parsed, = parse_tsv(document, revision, 0, self.index)
+        self.assertIn('[chord-1]\t1\t#008000', document)
+        self.assertNotIn('\tchord\t', document)
+        parsed, = parse_tsv(document, revision, 0, self.index, [chord])
+        self.assertEqual(parsed.id, chord['id'])
+        self.assertEqual(parsed.items[0].role, 'chord')
         self.assertEqual(parsed.color, chord['color'])
         self.assertEqual(parsed.description, chord['description'])
         self.assertEqual(parsed.items[0].text, 'F/A')
         with self.assertRaises(ValueError):
             parse_tsv(document, 'b' * 64, 0, self.index)
+        with self.assertRaises(ValueError):
+            parse_tsv(document.replace('!annotations\t2', '!annotations\t1'), revision, 0, self.index)
+
+    def test_existing_layers_get_numbered_headings_and_separate_text_from_chords(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = AnnotationStore(Path(directory))
+            store.prepare()
+            scope = ('first-user', 'score', 'a' * 64)
+            mixed = {**CHORD, 'items': [*CHORD['items'], {**CHORD['items'][0], 'role': 'text', 'offset': '0'}]}
+            with closing(store.connect()) as db, db:
+                prior = [AnnotationGroup.model_validate(group).record() for group in [mixed, FINGER]]
+                store.upsert(db, scope, self.index['digest'], 1, prior)
+            store.prepare()
+            store.prepare()
+            _, revision, groups = store.fetch(scope)
+            self.assertEqual(revision, 2)
+            document = format_tsv(scope[-1], self.index['digest'], groups)
+            self.assertIn('[text-1]\t', document)
+            self.assertIn('[chord-1]\t', document)
+            self.assertIn('[fingering-1]\t', document)
+            self.assertEqual(groups[0]['id'], mixed['id'])
+            self.assertEqual([group.id for group in parse_tsv(document, scope[-1], revision, self.index, groups)],
+                             [group['id'] for group in groups])
 
     def test_merges_chords_by_page_and_keeps_other_annotations(self):
         first = {**CHORD, 'source': 'assistant'}

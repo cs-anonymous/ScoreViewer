@@ -12,7 +12,7 @@ from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from xml.etree import ElementTree as ET
 
 from fastapi import HTTPException
@@ -49,6 +49,7 @@ class AnnotationItem(BaseModel, extra='forbid'):
 
 class AnnotationGroup(BaseModel, extra='forbid'):
     id: ID
+    number: Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)] | None = None
     type: TYPE
     page: PositiveInt
     color: COLOR
@@ -84,6 +85,8 @@ class AnnotationGroup(BaseModel, extra='forbid'):
 
     def record(self):
         group = self.model_dump(mode='json', exclude={'items'})
+        if self.number is None:
+            group.pop('number')
         group['items'] = [item.model_dump(mode='json', exclude_unset=True) for item in self.items]
         return group
 
@@ -108,6 +111,43 @@ class AnnotationMigration(BaseModel):
     score_revision: DIGEST
 
 
+def annotation_heading_type(group):
+    if group['type'] == 'text' and all(item.get('role') == 'chord' for item in group['items']):
+        return 'chord'
+    return group['type']
+
+
+def number_annotation_groups(groups):
+    separated = []
+    for group in groups:
+        chords = chord_entries(group)
+        if chords and len(chords) < len(group['items']):
+            separated.append({**group, 'items': [item for item in group['items'] if item.get('role') != 'chord']})
+            separated.append({**group, 'id': uuid5(NAMESPACE_URL, 'notadance:chord:' + group['id']).hex,
+                              'number': None, 'items': chords})
+        else:
+            separated.append(group)
+
+    used = defaultdict(set)
+    for group in separated:
+        used[annotation_heading_type(group)].add(group.get('number') or 0)
+    assigned = defaultdict(set)
+    next_number = {kind: max(numbers) + 1 for kind, numbers in used.items()}
+    result = []
+    for group in separated:
+        kind, number = annotation_heading_type(group), group.get('number')
+        if not number or number in assigned[kind]:
+            number = next_number[kind]
+            if number >= 2**53:
+                number = 1
+                while number in used[kind] or number in assigned[kind]:
+                    number += 1
+            next_number[kind] = number + 1
+        assigned[kind].add(number)
+        result.append({**group, 'number': number})
+    return result
+
+
 class AnnotationStore:
     def __init__(self, root):
         self.path = root / 'annotations.sqlite3'
@@ -120,6 +160,12 @@ class AnnotationStore:
                 source_digest TEXT NOT NULL, revision INTEGER NOT NULL, groups TEXT NOT NULL,
                 PRIMARY KEY (owner, score, score_revision)
             )""")
+            db.execute('BEGIN IMMEDIATE')
+            for owner, score, score_revision, digest, revision, encoded in db.execute('SELECT * FROM annotation_layers'):
+                prior = json.loads(encoded)
+                groups = number_annotation_groups(prior)
+                if groups != prior:
+                    self.upsert(db, (owner, score, score_revision), digest, revision + (len(groups) != len(prior)), groups)
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=15)
@@ -148,6 +194,9 @@ class AnnotationStore:
             if prior_digest and prior_digest != digest:
                 raise HTTPException(409, 'The engraving source has changed. Reload the annotations.')
             by_id = {group['id']: group for group in prior}
+            groups = number_annotation_groups([
+                {**group, 'number': group.get('number', by_id.get(group['id'], {}).get('number'))} for group in groups
+            ])
             now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
             for group in groups:
                 original = by_id.get(group['id'], {})
@@ -176,7 +225,7 @@ class AnnotationStore:
                         skipped.append(group['id'])
                     continue
                 existing[group['id']] = group
-            combined = list(existing.values())
+            combined = number_annotation_groups(existing.values())
             if combined != prior:
                 revision += 1
                 self.upsert(db, scope, digest, revision, combined)

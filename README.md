@@ -45,9 +45,9 @@ The player starts with Score MIDI and uses the Reader's SoundFont and playback s
 
 ### Reader annotations
 
-Open **Annotations** in Reader to add fingerings, practice circles or accidentals, text and chord labels, melody traces, and boxes. Select score targets, choose a tool, and save the group. Groups are private to your account and use one color per page. Add a description in the group details to see it on hover.
+Open **Annotations** in Reader to edit your private score annotations. **Reader settings → Annotation settings** contains display options and tools for adding fingerings, practice circles or accidentals, text and chord labels, melody traces, and boxes. Valid TSV edits save automatically.
 
-Open the Kern editor or the Annotation panel from the corresponding icons in the Reader toolbar. In the Annotation panel, collapse **Tools** to make room for the **TSV editor** below. Edit the TSV directly or use the import and download controls. The panel also lets you hide annotations or filter by type. Open **MuseAgent** from the toolbar and choose **Generate annotations**, set a page range, and send the prefilled instructions. Review the result on the score before applying the groups you want to keep.
+The Kern and Annotation editors share a resizable split with the score. Drag the divider to resize both editors. Click a score annotation to jump to its numbered TSV group, or double-click a TSV row to locate the associated group in the score. Open **MuseAgent** and choose **Annotate** to generate annotations. Review the result on the score before applying the groups you want to keep.
 
 ## Accounts
 

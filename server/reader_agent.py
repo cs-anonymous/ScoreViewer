@@ -14,7 +14,7 @@ from .agent_model import run_agent
 from .annotation_tsv import format_tsv, parse_tsv
 from .annotations import (
     ADDRESS, COLOR, COLORS, DESCRIPTION, ID, TYPE, AnnotationGroup, AnnotationItem, AnnotationWrite,
-    chord_entries, group_chords_by_page, score_index, split_group, validate_groups,
+    annotation_heading_type, chord_entries, group_chords_by_page, number_annotation_groups, score_index, split_group, validate_groups,
 )
 from .omr_assistant import KernText, annotation_context
 
@@ -141,12 +141,18 @@ async def respond_to_reader(context, source, question, history, validate, emit, 
                 {key: group[key] for key in ('id', 'type', 'page', 'color', 'description', 'source')} | {
                     'item_count': len(group['items']),
                     'roles': sorted({item.get('role', 'text') for item in group['items']}) if group['type'] == 'text' else [],
+                    'heading': f"[{annotation_heading_type(group)}-{group['number']}]" if group.get('number') else None,
                 } for group in batch
             ]
         return result
 
     def stage_groups(checked, removals, score, *, order=None, chord_color=None, consolidate_chords=False):
-        replacements = {group.id: group.record() for group in checked}
+        replacements = {}
+        for group in checked:
+            replacement = group.record()
+            if number := groups.get(group.id, {}).get('number'):
+                replacement.setdefault('number', number)
+            replacements[group.id] = replacement
         updated = {**groups, **replacements}
         for group_id in removals:
             updated.pop(group_id)
@@ -156,7 +162,9 @@ async def respond_to_reader(context, source, question, history, validate, emit, 
         if order is not None:
             records = [updated[key] for key in order]
         before_merge = set(updated) - removals
-        records = group_chords_by_page(records, score['targets'], pages, color=chord_color, preferred=replacements)
+        records = number_annotation_groups(group_chords_by_page(
+            records, score['targets'], pages, color=chord_color, preferred=replacements,
+        ))
         document = AnnotationWrite(score_revision=context.revision, kern_sha256=score['digest'],
                                    revision=context.annotation_revision, groups=records)
         validate_groups(document.groups, score)
@@ -245,12 +253,12 @@ async def respond_to_reader(context, source, question, history, validate, emit, 
             raise ModelRetry(str(error.detail) if isinstance(error, HTTPException) else str(error)) from error
 
     async def stage_annotation_tsv(tsv: str, replace_layer: bool = False):
-        """Stage raw grouped Annotation TSV with the three current score headers returned by read_annotation_groups. The fourth group-header column is color. Group IDs update matching groups or add new ones. Set replace_layer only when the user explicitly requests replacing the entire layer or deleting omitted groups."""
+        """Stage Annotation TSV version 2 with the three score headers from read_annotation_groups. Use numbered headings such as [text-1] and [chord-1]. Color is the third group-header column. Text and chord entry rows omit the role column. Reuse a heading to edit its group, or use an unused number for a new group. Set replace_layer only when explicitly requested."""
         score = await annotation_index()
         if score is None:
             return {'error': 'Save the current score or draft in Reader before editing TSV annotations.'}
         try:
-            checked = parse_tsv(tsv, context.revision, context.annotation_revision, score)
+            checked = parse_tsv(tsv, context.revision, context.annotation_revision, score, groups.values())
             order = [group.id for group in checked] if replace_layer else None
             removals = groups.keys() - set(order) if order is not None else set()
             return stage_groups(checked, removals, score, order=order)

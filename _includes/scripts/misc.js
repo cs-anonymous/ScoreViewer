@@ -1993,15 +1993,23 @@ function initializeVerovioToolkit() {
 	// $(window).resize(function() { applyZoom(); });
 	if (scoreViewerEmbedded) {
 		let frame;
+		let height = scoreScroller().clientHeight;
 		new ResizeObserver(() => {
 			cancelAnimationFrame(frame);
-			frame = requestAnimationFrame(applyScoreViewportMode);
+			frame = requestAnimationFrame(() => {
+				const nextHeight = scoreScroller().clientHeight;
+				if (!nextHeight) return;
+				if (document.body.classList.contains("scoreviewer-managed-reader")) resizeReaderScoreViewport(height);
+				else applyScoreViewportMode();
+				height = nextHeight;
+			});
 		}).observe(scoreScroller());
 	} else {
 		$(window).resize(function() { displayNotation(); });
 	}
 
 	$("#input").mouseup(function () {
+		if (document.body.classList.contains("scoreviewer-managed-reader")) return;
 		let $this = $(this);
 		if ($this.outerWidth() != $this.data('x') || $this.outerHeight() != $this.data('y')) {
 			applyZoom();

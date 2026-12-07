@@ -135,21 +135,41 @@ body.scoreviewer-embedded,
 }
 
 @media (max-width: 720px) {
-	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr) {
+	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr, .scoreviewer-managed-reader) {
 		--kern-narrow-width: min(var(--kern-splitter-width, 400px), 56vw);
 	}
 
-	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr) #input {
+	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr, .scoreviewer-managed-reader) #input {
 		width: var(--kern-narrow-width) !important;
 	}
 
-	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr) #splitter {
+	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr, .scoreviewer-managed-reader) #splitter {
 		left: var(--kern-narrow-width) !important;
 	}
 
-	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr) #output-container {
+	.scoreviewer-embedded:not(.scoreviewer-source-hidden, .scoreviewer-source-only, .scoreviewer-omr, .scoreviewer-managed-reader) #output-container {
 		left: calc(var(--kern-narrow-width) + 15px) !important;
 	}
+}
+
+.scoreviewer-managed-reader #splitter { display: none; }
+.scoreviewer-managed-reader #input {
+	width: var(--reader-split-size) !important;
+	margin: 0;
+}
+.scoreviewer-managed-reader.scoreviewer-source-hidden #input { display: none; }
+.scoreviewer-embedded.scoreviewer-managed-reader #output-container {
+	left: var(--reader-split-size) !important;
+	overflow-anchor: none;
+}
+.scoreviewer-managed-reader.scoreviewer-reader-stacked #input {
+	width: 100% !important;
+	height: var(--reader-split-size);
+	bottom: auto;
+}
+.scoreviewer-managed-reader.scoreviewer-reader-stacked #output-container {
+	left: 0 !important;
+	top: var(--reader-split-size);
 }
 
 .scoreviewer-embedded.scoreviewer-source-only #input {
