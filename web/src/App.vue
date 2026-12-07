@@ -38,7 +38,6 @@ const annotationsOpen = ref(false)
 const annotationComposer = ref(null)
 const annotationChatOpen = ref(false)
 const assistantDock = ref(null)
-const homeAssistantDock = ref(null)
 const scoreAssistant = ref(null)
 const assistantOpen = ref(false)
 const assistantExpanded = ref(false)
@@ -559,7 +558,7 @@ async function api(endpoint, options, useConflictDetail = false) {
   throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'Score library request failed.')
 }
 
-async function generatePerformance(signature, model = 'published', agentThread) {
+async function generatePerformance(signature, model = 'published', agentThread, confirmed = false) {
   syncText()
   const tab = current.value
   if (!tab || tab.agentPreview || synthesis.value || busy.value) return
@@ -572,7 +571,7 @@ async function generatePerformance(signature, model = 'published', agentThread) 
   if (current.value !== tab || tab.text !== snapshot || account.value?.id !== owner) return
   const fromRecordings = model === 'v1'
   const label = fromRecordings ? 'INSPIRE V1' : 'INSPIRE'
-  if (!fromRecordings) {
+  if (!fromRecordings && !confirmed) {
     const message = tab.writable && !tab.dirty
       ? 'Synthesize this score with INSPIRE and save the recording in My Library?'
       : 'Synthesize this score with INSPIRE and save the recording with a private copy in My Library?'
@@ -1259,18 +1258,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="!account || route === '/'" class="home-workspace" :class="{ 'assistant-layout': account && assistantOpen, 'assistant-expanded': account && assistantExpanded }">
-  <HomePage :user="account" :change-session="homeSession" :checking="sessionLoading"
-    :session-problem="homeSessionProblem" :assistant-open="assistantOpen" @enter="navigate('/reader')" @home="goHome"
-    @assistant="toggleAssistant()" />
-    <div v-if="account" v-show="assistantOpen" ref="homeAssistantDock" class="assistant-dock"></div>
-    <AssistantChat v-if="account" key="home" mode="general" endpoint="/api/assistant/general"
-      :selected-thread="workspaceAgentThread" :dock="homeAssistantDock" :open="assistantOpen" :expanded="assistantExpanded"
-      @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded" @open-agent="selectAgentThread" @deleted="clearDeletedThread" />
-  </div>
+  <HomePage v-if="!account" :change-session="homeSession" :checking="sessionLoading"
+    :session-problem="homeSessionProblem" @home="goHome" />
 
-  <div v-if="account" v-show="route !== '/'" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader, 'agent-app': agentRoute }">
+  <div v-if="account" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader, 'agent-app': agentRoute }">
     <header class="site-header app-header">
+      <div class="header-navigation">
       <BrandLink @click.exact.prevent="goHome" />
       <nav aria-label="Main navigation">
         <a href="/reader" :aria-current="reader ? 'page' : undefined" @click.prevent="navigate('/reader')"><BookOpen :size="17" /> Reader</a>
@@ -1278,6 +1271,7 @@ onBeforeUnmount(() => {
         <a href="/agent" :aria-current="agentRoute ? 'page' : undefined" @click.prevent="navigate('/agent')"><MessageCircle :size="17" /> Agent</a>
         <a href="/omr" :aria-current="omrRoute ? 'page' : undefined" @click.prevent="navigate('/omr')"><ScanLine :size="17" /> OMR</a>
       </nav>
+      </div>
       <div class="top-actions">
         <button v-if="!agentRoute" type="button" class="icon-button" aria-label="MuseAgent" title="MuseAgent"
           :aria-pressed="assistantOpen" @click="toggleAssistant()"><MessageCircle :size="18" /></button>
@@ -1302,7 +1296,7 @@ onBeforeUnmount(() => {
             <button type="button" class="icon-button" title="Version history" aria-label="Version history" @click="versionHistory?.open()"><History :size="18" /></button>
           </template>
         </template>
-        <SettingsDropdown v-if="!accountRoute" :title="settingsTitle" :route-key="route">
+        <SettingsDropdown v-if="!accountRoute && route !== '/'" :title="settingsTitle" :route-key="route">
           <template #default="{ close }">
             <PanelSettings :section="settingsSection" :settings="pageSettings[settingsSection]" @change="changePanelSettings" />
             <button v-if="current && settingsSection === 'reader'" class="text-button" type="button" @click="close(); editTags()">Edit score tags</button>
@@ -1314,13 +1308,16 @@ onBeforeUnmount(() => {
       <input ref="filePicker" type="file" hidden accept=".krn,.kern,.hum,.thum" @change="importFile" />
     </header>
 
-    <div v-if="problem || feedback" class="notice" :class="{ warning: problem }" :role="problem ? 'alert' : 'status'">
+    <div v-if="problem || feedback" class="notice workspace-notice" :class="{ warning: problem }" :role="problem ? 'alert' : 'status'">
       <span>{{ problem || feedback }}</span>
       <button type="button" class="icon-button" title="Dismiss message" aria-label="Dismiss message" @click="problem = ''; feedback = ''"><X :size="17" /></button>
     </div>
 
     <div class="workspace-grid" :class="{ 'assistant-layout': !agentRoute && assistantOpen, 'assistant-expanded': !agentRoute && assistantExpanded }">
     <div class="workspace-content">
+    <HomePage v-if="route === '/'" :user="account" :change-session="homeSession"
+      @enter="navigate('/reader')" />
+
     <AgentPage v-if="agentRoute" :thread-id="agentThreadId" :scores="scores"
       @select="selectAgentThread" @workspace="openAgentWorkspace" @open-score="openOmrScore" />
 
@@ -1338,7 +1335,7 @@ onBeforeUnmount(() => {
       @open-agent="selectAgentThread" @deleted="clearDeletedThread"
       @rate="rate = $event" @navigate="navigate" @open-score="openOmrScore" />
 
-    <AssistantChat v-if="route !== '/' && !agentRoute && !linkedScore && !(omrRoute && omrTask) && !(reader && current)"
+    <AssistantChat v-if="!agentRoute && !linkedScore && !(omrRoute && omrTask) && !(reader && current)"
       :key="generalAssistantMode" :mode="generalAssistantMode === 'library' ? 'library' : 'general'"
       :endpoint="'/api/assistant/' + generalAssistantMode" :selected-thread="workspaceAgentThread" :dock="assistantDock"
       :open="assistantOpen" :expanded="assistantExpanded" @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded"
@@ -1346,12 +1343,12 @@ onBeforeUnmount(() => {
       @open-score="openScore" @open-agent="selectAgentThread" @deleted="clearDeletedThread" />
 
     <main v-show="reader" class="reader">
-      <div v-if="current && ((!melodyRoute && renderProblem) || audio.state.error)" class="notice warning" role="alert">
+      <div class="score-stage" :class="{ 'empty-stage': !current, 'melody-mode': melodyRoute, 'annotation-split': annotationsPane }">
+      <div v-if="current && ((!melodyRoute && renderProblem) || audio.state.error)" class="notice warning reader-notice" role="alert">
         <span>{{ audio.state.error || renderProblem }}</span>
         <button v-if="!melodyRoute && renderProblem && !kernPane" class="text-button" type="button" @click="toggleSource(true)">Open source</button>
       </div>
 
-      <div class="score-stage" :class="{ 'empty-stage': !current, 'melody-mode': melodyRoute, 'annotation-split': annotationsPane }">
         <ReaderAnnotations v-if="current && !melodyRoute" :key="current.key" ref="annotationEditor"
           :score="current" :viewer="ready ? bridge() : null" :rendered="rendered" :current-page="page"
           :open="annotationsPane" :composer="annotationComposer"
@@ -1395,18 +1392,18 @@ onBeforeUnmount(() => {
           :dock="assistantDock" :open="assistantOpen" :expanded="assistantExpanded" :selected-thread="scoreAgentThread"
           :resource-title="current.title"
           :preview="melodyRoute ? null : current.agentPreview" :commit-suggestion="commitScoreSuggestion"
-          :render-performance="(signature, thread) => generatePerformance(signature, 'published', thread)"
+          :render-performance="(signature, thread, confirmed) => generatePerformance(signature, 'published', thread, confirmed)"
           @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded" @thread="handleScoreAgentState"
           @open-agent="selectAgentThread" @deleted="clearDeletedThread"
           :synthesis-status="synthesis?.key === current.key ? synthesis.status : undefined"
           :custom-composer="!melodyRoute && annotationChatOpen"
           @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" @open-score="openOmrScore">
           <template v-if="!melodyRoute" #actions>
-            <button type="button" class="secondary" :disabled="busy || !rendered || Boolean(current.agentPreview)" @click="openAnnotationChat">Generate annotations</button>
+            <button type="button" class="text-button" :disabled="busy || !rendered || Boolean(current.agentPreview)" @click="openAnnotationChat">Annotate</button>
           </template>
           <template v-if="!melodyRoute" #composer>
             <div class="annotation-composer-bar">
-              <strong>Generate annotations</strong>
+              <strong>Annotate</strong>
               <button type="button" class="text-button" @click="annotationChatOpen = false">Back to chat</button>
             </div>
             <div ref="annotationComposer"></div>

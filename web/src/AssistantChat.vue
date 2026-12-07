@@ -16,7 +16,12 @@ const props = defineProps({
 const emit = defineEmits([
   'preview', 'decide', 'response', 'select-page', 'locate', 'open-score', 'thread', 'toggle', 'expand', 'open-agent', 'deleted',
 ])
+const operationTitles = { edit: 'Edit', form: 'Form analysis', synthesize: 'Synthesize', review: 'Review pages' }
+const editPrompt = '请按以下要求修改当前乐谱，保留其余记谱内容，并提供可预览的修改建议。\n\n修改要求：'
+const formPrompt = `请分析当前乐谱的曲式。先概述整体曲式与主调，再列出各段落及其中的乐句。每段写明小节范围、乐句数量、主要调性及变化，并用主题重复、对比、再现或终止式说明划分依据。请用 Markdown 表格呈现各段落。标出有歧义的边界或无法确定的小节范围。分析仅在对话中呈现。`
 const input = ref('')
+const chatDraft = ref('')
+const composerInput = ref(null)
 const operation = ref('ask')
 const scope = ref('project')
 const fromPage = ref(1)
@@ -45,8 +50,10 @@ const validRange = computed(() => !projectScope.value || scope.value !== 'range'
 ))
 const requiresScore = computed(() => ['omr', 'reader', 'melody'].includes(props.mode))
 const canSend = computed(() => Boolean(input.value.trim() && state.value?.id && state.value?.available && !pending.value &&
-  !props.busy && validRange.value && (projectScope.value ?
+  !props.busy && validRange.value && (operation.value !== 'edit' || input.value.trim() !== editPrompt) && (projectScope.value ?
     !props.dirty && !(props.review || activeReview.value) : !requiresScore.value || props.ready)))
+const canSynthesize = computed(() => Boolean(props.renderPerformance && state.value?.inspire_available &&
+  props.ready && !props.preview && !props.busy && !pending.value && !synthesizing.value))
 
 let source
 let stateRequest
@@ -139,7 +146,8 @@ async function send() {
   submitting.value = true
   problem.value = ''
   input.value = ''
-  const action = operation.value === 'review' && scope.value === 'page' ? 'edit' : operation.value
+  const action = operation.value === 'form' ? 'ask' :
+    operation.value === 'review' && scope.value === 'page' ? 'edit' : operation.value
   try {
     const result = await agentApi(endpoint, { method: 'POST', data: {
       thread, question, operation: action,
@@ -174,6 +182,7 @@ function select(thread) {
   problem.value = ''
   operation.value = 'ask'
   input.value = ''
+  chatDraft.value = ''
   void readState()
 }
 
@@ -209,13 +218,20 @@ async function decide(accepted) {
   }
 }
 
-function setOperation(action) {
+async function setOperation(action) {
+  if (operation.value === 'ask') chatDraft.value = input.value
   operation.value = action
-  if (action === 'review') {
+  if (action === 'ask') input.value = chatDraft.value
+  else if (action === 'form') input.value = formPrompt
+  else if (action === 'edit') input.value = editPrompt
+  else if (action === 'review') {
     scope.value = 'project'
     throughPage.value = props.totalPages
     input.value = props.prompt
   }
+  await nextTick()
+  composerInput.value?.focus()
+  if (action === 'edit') composerInput.value?.setSelectionRange(input.value.length, input.value.length)
 }
 
 function openReview() {
@@ -291,12 +307,12 @@ async function followLink(url) {
   }
 }
 
-async function synthesize(signature) {
-  if (!props.renderPerformance || !props.ready || props.preview || props.busy || synthesizing.value) return
+async function synthesize(signature, confirmed = false) {
+  if (!canSynthesize.value) return
   problem.value = ''
   synthesizing.value = true
   try {
-    const launched = await props.renderPerformance(signature, state.value?.id)
+    const launched = await props.renderPerformance(signature, state.value.id, confirmed)
     if (launched) track(launched)
   } catch (error) {
     problem.value = error.message
@@ -400,7 +416,8 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="problem" role="alert" class="agent-chat-error">{{ problem }}</p>
       <div v-show="customComposer" class="agent-chat-composer"><slot name="composer" /></div>
-      <form v-if="!customComposer && state?.context_available !== false" class="agent-chat-form" @submit.prevent="send">
+      <form v-if="!customComposer && state?.context_available !== false" class="agent-chat-form"
+        @submit.prevent="operation === 'synthesize' ? synthesize(undefined, true) : send()">
         <label v-if="operation === 'review'">Review scope
           <select v-model="scope">
             <option value="project">Project (all pages by default)</option>
@@ -413,30 +430,33 @@ onBeforeUnmount(() => {
           <label>Through <input v-model.number="throughPage" type="number" min="1" :max="totalPages" required /></label>
         </div>
         <div v-if="operation !== 'ask'" class="agent-chat-actions">
-          <strong>{{ { edit: 'Edit Kern', review: 'Review pages', locate: 'Locate in score' }[operation] }}</strong>
-          <button type="button" class="text-button" @click="setOperation('ask'); input = ''">Back to chat</button>
+          <strong>{{ operationTitles[operation] }}</strong>
+          <button type="button" class="text-button" @click="setOperation('ask')">Back to chat</button>
         </div>
-        <textarea v-model="input" @keydown.enter="submitOnEnter" :rows="operation === 'review' ? 5 : 3" maxlength="4000"
+        <p v-if="operation === 'synthesize'">Generate an expressive MIDI performance from the current score with INSPIRE and save it in My Library.</p>
+        <textarea v-else ref="composerInput" v-model="input" @keydown.enter="submitOnEnter"
+          :rows="['review', 'form'].includes(operation) ? 5 : 3" maxlength="4000"
           :aria-label="operation === 'review' ? 'Review instructions' : 'Message'" />
-        <p v-if="state && !state.available">Connect a model on the server to use MuseAgent.</p>
+        <p v-if="state && !state.available && operation !== 'synthesize'">Connect a model on the server to use MuseAgent.</p>
         <p v-else-if="!validRange">Choose a range from 1 to {{ totalPages }}.</p>
         <p v-else-if="projectScope && dirty">Save your edits before starting a project review.</p>
         <div v-if="operation === 'ask'" class="agent-chat-actions">
           <button v-if="!standalone && mode === 'reader'" type="button" class="text-button"
-            :disabled="!ready || busy || Boolean(preview)" @click="setOperation('edit')">Edit Kern</button>
+            :disabled="!ready || busy || Boolean(preview)" @click="setOperation('edit')">Edit</button>
+          <slot name="actions" />
+          <button v-if="renderPerformance && state?.inspire_available" type="button" class="text-button"
+            :disabled="!canSynthesize" @click="setOperation('synthesize')">Synthesize</button>
           <button v-if="!standalone && mode === 'reader'" type="button" class="text-button"
-            :disabled="!ready || busy" @click="setOperation('locate')">Locate</button>
+            :disabled="!ready || busy" @click="setOperation('form')">Form analysis</button>
           <button v-if="!standalone && mode === 'omr'" type="button" class="text-button"
             :disabled="!totalPages || busy" @click="openReview">Review pages</button>
           <button v-if="retryRecognition" type="button" class="text-button"
             :disabled="pending || busy" @click="recognize">Retry Transcoda</button>
-          <slot name="actions" />
-          <button v-if="renderPerformance && state?.inspire_available" type="button" class="text-button"
-            :disabled="synthesizing || !ready || busy || Boolean(preview)" @click="synthesize()">Synthesize with INSPIRE</button>
         </div>
         <div class="agent-chat-actions agent-chat-send">
           <button v-if="canStop" type="button" class="secondary" @click="stop">Stop</button>
-          <button type="submit" class="primary" :disabled="!canSend"><Send :size="16" /> Send</button>
+          <button v-if="operation === 'synthesize'" type="submit" class="primary" :disabled="!canSynthesize">Synthesize with INSPIRE</button>
+          <button v-else type="submit" class="primary" :disabled="!canSend"><Send :size="16" /> Send</button>
         </div>
       </form>
     </section>

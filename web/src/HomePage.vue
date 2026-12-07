@@ -1,5 +1,5 @@
 <script setup>
-import { AudioLines, ArrowDown, ArrowRight, Brain, LibraryBig, MessageCircle, Music2, Piano, ScanLine, SquarePen } from '@lucide/vue'
+import { AudioLines, ArrowDown, ArrowRight, Brain, LibraryBig, Music2, Piano, ScanLine, SquarePen } from '@lucide/vue'
 import BrandLink from './BrandLink.vue'
 import SignInForm from './SignInForm.vue'
 
@@ -8,9 +8,8 @@ defineProps({
   changeSession: { type: Function, required: true },
   checking: Boolean,
   sessionProblem: String,
-  assistantOpen: Boolean,
 })
-defineEmits(['enter', 'home', 'assistant'])
+defineEmits(['enter', 'home'])
 
 const features = [
   { icon: LibraryBig, title: 'A Humdrum **kern library', text: 'Organize scores by style, composer, and tags. Store notation, expression markings, and page layout in an editable source. Faithful MusicXML reconstruction is a design goal.' },
@@ -30,18 +29,13 @@ const planned = [
 
 <template>
   <div class="home-page">
-    <header class="site-header home-header">
+    <header v-if="!user" class="site-header home-header">
       <BrandLink @click.exact.prevent="$emit('home')" />
       <nav aria-label="Home navigation">
         <a href="#features">Features</a>
         <a href="#roadmap">Roadmap</a>
       </nav>
-      <div v-if="user" class="home-workspace-actions">
-        <button type="button" class="icon-button" aria-label="MuseAgent" title="MuseAgent" :aria-pressed="assistantOpen"
-          @click="$emit('assistant')"><MessageCircle :size="18" /></button>
-        <a class="home-entry" href="/reader" @click.prevent="$emit('enter')">Open workspace <ArrowRight :size="17" /></a>
-      </div>
-      <a v-else class="home-entry" href="#access">Sign in <ArrowRight :size="17" /></a>
+      <a class="home-entry" href="#access">Sign in <ArrowRight :size="17" /></a>
     </header>
 
     <main>
@@ -111,7 +105,6 @@ const planned = [
 </template>
 
 <style scoped>
-.home-workspace-actions { display: flex; align-items: center; gap: .35rem; }
 .home-page {
   --ink: #1d1917;
   --soft: #625852;
@@ -128,7 +121,7 @@ const planned = [
   width: var(--site-width);
   margin-inline: auto;
 }
-.home-header { display: flex; align-items: center; gap: clamp(1rem, 4vw, 3rem); min-height: 70px; border-bottom: 1px solid var(--rule); }
+.home-header { display: flex; align-items: center; gap: clamp(1rem, 4vw, 3rem); min-height: 48px; border-bottom: 1px solid var(--rule); }
 .home-header nav { display: flex; gap: clamp(.75rem, 3vw, 2rem); color: var(--soft); font-size: .88rem; }
 .home-entry, .home-more, .home-footer a { display: inline-flex; align-items: center; gap: .55rem; font-weight: 650; font-size: .88rem; }
 .home-entry { margin-left: auto; white-space: nowrap; }
@@ -172,7 +165,6 @@ figure { margin: 0; }
 @media (max-width: 700px) {
   .hero-content, .home-feature-list { grid-template-columns: 1fr; }
   .home-access { min-height: 0; }
-  .home-header { min-height: 59px; }
   .home-header nav { display: none; }
 }
 @media (max-width: 470px) {
