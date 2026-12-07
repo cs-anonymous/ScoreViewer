@@ -1,6 +1,6 @@
 export const READER_DEFAULTS = {
   showSource: false, compactSource: true, breaks: 'source', zoom: 42, readingMode: 'scroll', pagesPerRow: 1,
-  annotationFont: 'sans', annotationSize: 14,
+  annotationFont: 'sans', annotationSize: 14, fingeringSize: 14,
 }
 
 export const LIBRARY_COLLECTIONS = [

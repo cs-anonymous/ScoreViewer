@@ -9,7 +9,7 @@ import { READER_DEFAULTS } from './panelSettings.js'
 const props = defineProps({
   score: Object, viewer: Object, rendered: Boolean, blocked: Boolean,
   open: Boolean, currentPage: Number, composer: Object, review: Object, agentState: Object,
-  font: String, size: Number,
+  font: String, size: Number, fingeringSize: Number,
 })
 const emit = defineEmits(['inspect-group', 'agent-run', 'agent-refresh', 'agent-stop', 'display-change'])
 const textFonts = {
@@ -18,8 +18,10 @@ const textFonts = {
   mono: { label: 'Monospace', family: '"IBM Plex Mono", ui-monospace, monospace' },
 }
 const textSizes = [12, 14, 16, 18, 20, 24]
+const fingeringSizes = [10, ...textSizes]
 const textFont = computed(() => Object.hasOwn(textFonts, props.font) ? props.font : READER_DEFAULTS.annotationFont)
 const textSize = computed(() => textSizes.includes(props.size) ? props.size : READER_DEFAULTS.annotationSize)
+const fingeringSize = computed(() => fingeringSizes.includes(props.fingeringSize) ? props.fingeringSize : READER_DEFAULTS.fingeringSize)
 const layer = shallowRef(null)
 const groups = ref([])
 const raw = ref('')
@@ -153,12 +155,12 @@ function setOverlay() {
     groups: visible.value ? changes : [],
     selected: editing && toolsOpen.value ? selection.value.map(id => ({ id })) : [],
     targets: layer.value.targets, tool: toolsOpen.value ? tool.value : null, editing,
-    textFont: textFonts[textFont.value].family, textSize: textSize.value,
+    textFont: textFonts[textFont.value].family, textSize: textSize.value, fingeringSize: fingeringSize.value,
   })
 }
 watch([
   () => props.viewer, () => props.rendered, () => props.blocked, () => props.open, toolsOpen,
-  filteredGroups, visible, previousGroups, changedIds, preview, selection, tool, syntax, canEdit, textFont, textSize],
+  filteredGroups, visible, previousGroups, changedIds, preview, selection, tool, syntax, canEdit, textFont, textSize, fingeringSize],
   setOverlay, { deep: true, flush: 'post' })
 
 function rememberDraft() {
@@ -566,6 +568,9 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
         </select></label>
         <label>Text size <select :value="textSize" @change="emit('display-change', { annotationSize: Number($event.target.value) })">
           <option v-for="size in textSizes" :key="size" :value="size">{{ size }} px</option>
+        </select></label>
+        <label>Fingering size <select :value="fingeringSize" @change="emit('display-change', { fingeringSize: Number($event.target.value) })">
+          <option v-for="size in fingeringSizes" :key="size" :value="size">{{ size }} px</option>
         </select></label>
       </div>
       <div v-if="imported" class="annotation-fields">

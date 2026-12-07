@@ -1,7 +1,7 @@
 // Reader annotations use the engraving's source IDs and SVG coordinate space.
 const readerAnnotationDefaults = {
   groups: [], selected: [], targets: {}, tool: "", editing: false,
-  textFont: "system-ui, sans-serif", textSize: 14,
+  textFont: "system-ui, sans-serif", textSize: 14, fingeringSize: 14,
 };
 const readerAnnotationView = { ...readerAnnotationDefaults };
 const readerAnnotationSelector = "g.note[id],g.chord[id],g.rest[id],g.mRest[id],g.measure[id]";
@@ -86,12 +86,12 @@ function drawReaderAnnotationPage(item) {
   item.node.classList.remove("has-reader-annotations");
   item.node.style.removeProperty("margin-top");
   item.node.style.removeProperty("margin-bottom");
-  const { groups, selected, textFont, textSize } = readerAnnotationView;
+  const { groups, selected, textFont, textSize, fingeringSize } = readerAnnotationView;
   if (!groups.length && !selected.length) return;
   const local = drawing.getScreenCTM();
   if (!local || !local.a || !local.d) return;
   const inverse = local.inverse();
-  const scoreTextSize = textSize / Math.hypot(local.c, local.d);
+  const scale = Math.hypot(local.c, local.d);
   const overlay = annotationElement(drawing, "g", { class: "reader-annotations" });
   const occupied = new Map();
   // Verovio's definition-scale space uses 180 units between staff lines.
@@ -135,7 +135,7 @@ function drawReaderAnnotationPage(item) {
       const key = [Math.round(point.cx / 120), Math.round(point.cy / 180), below].join(":");
       const offset = occupied.get(key) ?? 0;
       const isText = group.type === "text";
-      const fontSize = isText ? scoreTextSize : 175;
+      const fontSize = isText ? textSize / scale : group.type === "fingering" ? fingeringSize / scale : 175;
       const lines = isText ? value.split(/\r\n?|\n|\\n/) : [value];
       const lineHeight = fontSize * 1.2;
       const height = (lines.length - 1) * lineHeight;
