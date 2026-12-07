@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { BookOpen, CircleX, FileMusic, FilePlus, FolderTree, Search, Tag } from '@lucide/vue'
+import { BookOpen, CircleX, FileMusic, FilePlus, FolderTree, Search, Tag, Trash2 } from '@lucide/vue'
 import TreeList from './TreeList.vue'
 import { LIBRARY_COLLECTIONS as collections } from './panelSettings.js'
 
@@ -8,9 +8,10 @@ const props = defineProps({
   scores: { type: Array, required: true },
   tabs: { type: Array, required: true },
   loading: Boolean,
+  busy: Boolean,
   settings: Object,
 })
-defineEmits(['open', 'import'])
+defineEmits(['open', 'import', 'delete'])
 
 const defaultCollection = computed(() => collections.find(item => item.id === props.settings?.collection)?.id ?? 'full')
 const expandFolders = computed(() => props.settings?.expandFolders === true)
@@ -129,6 +130,7 @@ function toggleTag(key) {
         </div>
         <TreeList v-if="tree.length" :nodes="tree" :expanded="expanded" @toggle="toggleFolder">
           <template #file="{ node: { score } }">
+            <div class="library-file-row">
             <button class="tree-row file-row" type="button" @click="$emit('open', score.id)">
               <FileMusic :size="17" />
               <span class="tree-title">{{ score.title }}</span>
@@ -137,6 +139,10 @@ function toggleTag(key) {
               </span>
               <span v-if="opened.has(score.id)" class="opened-marker" aria-label="Open in reader" title="Open in reader"></span>
             </button>
+            <button v-if="score.writable" type="button" class="icon-button agent-delete"
+              :title="'Delete ' + score.title" :aria-label="'Delete ' + score.title" :disabled="busy"
+              @click="$emit('delete', score)"><Trash2 :size="16" /></button>
+            </div>
           </template>
         </TreeList>
         <div v-else-if="!loading" class="empty-state"><CircleX :size="22" /><span>{{ filtering ? 'No scores match these filters.' : 'This collection is empty.' }}</span></div>

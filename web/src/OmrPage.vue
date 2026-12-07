@@ -16,7 +16,7 @@ const props = defineProps({
   taskId: String, settings: Object, soundFont: Object, rate: { type: Number, required: true },
   assistantDock: Object, assistantOpen: Boolean, assistantExpanded: Boolean, assistantThread: String, initialPage: Number,
 })
-const emit = defineEmits(['navigate', 'open-score', 'rate', 'assistant-toggle', 'assistant-expand', 'open-agent'])
+const emit = defineEmits(['navigate', 'open-score', 'rate', 'assistant-toggle', 'assistant-expand', 'open-agent', 'deleted'])
 
 const statuses = { queued: 'Queued', running: 'Recognizing', ready: 'Recognized', failed: 'Needs attention' }
 const blankPage = '**kern\t**kern\n*clefF4\t*clefG2\n=1\t=1\n1r\t1r\n==\t==\n*-\t*-\n'
@@ -276,6 +276,7 @@ async function refresh(background = false) {
     } else {
       const previous = projectPage.value?.status
       task.value = result
+      if (result.total_pages && selectedPage.value > result.total_pages) selectPage(result.total_pages)
       if (!page.value && !loadingPage.value && ['ready', 'failed'].includes(summary.value?.status)) {
         void getPage()
       } else if (!dirty.value && !pendingAction.value && !loadingPage.value &&
@@ -293,6 +294,10 @@ async function refresh(background = false) {
     if (!controller.signal.aborted) loading.value = false
   }
 }
+
+watch(() => props.initialPage, number => {
+  if (task.value && props.assistantThread) selectPage(Math.min(number, task.value.total_pages))
+})
 
 watch(() => props.taskId, () => {
   clearTimeout(pollTimer)
@@ -909,7 +914,7 @@ onBeforeUnmount(() => {
           :text="text" :revision="page?.revision" :ready="Boolean(page && previewReady && text.trim())" :busy="Boolean(pendingAction)"
           :dock="assistantDock" :open="assistantOpen" :expanded="assistantExpanded" :selected-thread="assistantThread"
           :resource-title="projectTitle(task)" @toggle="emit('assistant-toggle', $event)" @expand="emit('assistant-expand')"
-          @open-agent="emit('open-agent', $event)"
+          @open-agent="emit('open-agent', $event)" @deleted="emit('deleted', $event)"
           :prompt="defaultReviewPrompt" :dirty="projectDirty" :review="projectReview" :retry-recognition="task.status === 'failed'"
           :preview="agentPreview?.project ? null : agentPreview" @preview="previewAgentDraft" @decide="decideAgentDraft"
           :commit-suggestion="commitPageSuggestion" @response="refresh(true)" @select-page="selectPage" />

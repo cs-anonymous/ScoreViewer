@@ -1,7 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowUpRight, Maximize, Minimize, Plus, Send, X } from '@lucide/vue'
+import { ArrowUpRight, Maximize, Minimize, Plus, Send, Trash2, X } from '@lucide/vue'
 import { agentApi } from './agentApi.js'
+import { submitOnEnter } from './agentContext.js'
+import { renderAgentMarkdown } from './agentMarkdown.js'
 
 const props = defineProps({
   endpoint: String, pageNumber: Number, totalPages: Number, prompt: { type: String, default: '' },
@@ -12,7 +14,7 @@ const props = defineProps({
   selectedThread: String, resourceTitle: String,
 })
 const emit = defineEmits([
-  'preview', 'decide', 'response', 'select-page', 'locate', 'open-score', 'thread', 'toggle', 'expand', 'open-agent',
+  'preview', 'decide', 'response', 'select-page', 'locate', 'open-score', 'thread', 'toggle', 'expand', 'open-agent', 'deleted',
 ])
 const input = ref('')
 const operation = ref('ask')
@@ -67,6 +69,7 @@ async function readState() {
   const request = new AbortController()
   stateRequest = request
   const url = new URL(props.endpoint, location.origin)
+  if (props.endpoint.includes('/local-') && props.resourceTitle) url.searchParams.set('local_title', props.resourceTitle)
   if (selected.value) url.searchParams.set('thread', selected.value)
   try {
     const result = await agentApi(url, { signal: request.signal })
@@ -178,7 +181,8 @@ async function create() {
   if (!state.value || props.busy) return
   try {
     const thread = await agentApi('/api/agent/threads', { method: 'POST', data: {
-      scope: state.value.scope, resource: state.value.resource, title: props.resourceTitle,
+      scope: state.value.scope, resource: state.value.resource,
+      local_title: state.value.resource.startsWith('local-') ? props.resourceTitle : undefined,
     } })
     select(thread.id)
   } catch (error) {
@@ -249,17 +253,26 @@ async function recognize() {
   }
 }
 
-function messageParts(text) {
-  const pattern = /\[([^\]\n]+)\]\(((?:chatkit|notadance)-link:\/\/(?:kern|score|inspire)\?[^\s()]+)\)/g
-  const parts = []
-  let cursor = 0
-  for (const match of text.matchAll(pattern)) {
-    if (match.index > cursor) parts.push({ text: text.slice(cursor, match.index) })
-    parts.push({ label: match[1], url: new URL(match[2]) })
-    cursor = match.index + match[0].length
+async function deleteConversation() {
+  const active = state.value
+  if (!active || !canChangeThread.value || pending.value ||
+      !window.confirm(`Delete “${active.title}” and its messages?`)) return
+  try {
+    await agentApi('/api/agent/threads/' + encodeURIComponent(active.id), { method: 'DELETE' })
+    if (selected.value !== active.id) return
+    if (props.selectedThread === active.id) emit('deleted', active.id)
+    select(active.threads.find(thread => thread.id !== active.id)?.id || '')
+  } catch (error) {
+    problem.value = error.message
   }
-  if (cursor < text.length) parts.push({ text: text.slice(cursor) })
-  return parts
+}
+
+function clickMessage(event) {
+  const link = event.target.closest('a[data-agent-link]')
+  if (!link) return
+  event.preventDefault()
+  if (props.busy) return
+  void followLink(new URL(link.dataset.agentLink))
 }
 
 async function followLink(url) {
@@ -273,7 +286,7 @@ async function followLink(url) {
         Number.isInteger(note) && note >= 0 && /^[a-f0-9]{16}$/.test(signature || '')) {
       emit('locate', { line, field, note, signature })
     }
-  } else if (url.hostname === 'inspire') {
+  } else if (url.hostname === 'inspire' && query.has('signature')) {
     await synthesize(query.get('signature'))
   }
 }
@@ -351,23 +364,23 @@ onBeforeUnmount(() => {
         </select>
         <button type="button" class="icon-button" title="New conversation" aria-label="New conversation"
           :disabled="!canChangeThread" @click="create"><Plus :size="18" /></button>
+        <button type="button" class="icon-button agent-delete" title="Delete conversation" aria-label="Delete conversation"
+          :disabled="!canChangeThread || pending" @click="deleteConversation"><Trash2 :size="16" /></button>
       </div>
 
       <div ref="transcript" class="agent-chat-history" role="log" aria-label="Conversation">
         <p v-if="!state?.messages.length && !pending" class="agent-chat-empty">{{ state ? 'Start a conversation.' : 'Opening conversation…' }}</p>
-        <p v-for="message in state?.messages || []" :key="message.id" :data-role="message.role">
+        <div v-for="message in state?.messages || []" :key="message.id" class="agent-bubble" :data-role="message.role">
           <button v-if="message.page" type="button" class="text-button" :disabled="busy"
-            @click="emit('select-page', message.page)">Page {{ message.page }}</button><template
-            v-for="(part, index) in messageParts(message.page ? message.text.replace(/^Page \d+/, '') : message.text)" :key="index">
-            <button v-if="part.url" type="button" class="text-button"
-              :disabled="busy || (part.url.hostname === 'inspire' && (!renderPerformance || !ready || preview || synthesizing))"
-              @click="followLink(part.url)">{{ part.label }}</button><template v-else>{{ part.text }}</template>
-          </template>
-        </p>
+            @click="emit('select-page', message.page)">Page {{ message.page }}</button>
+          <div v-if="message.role === 'assistant'" class="agent-markdown" @click="clickMessage"
+            v-html="renderAgentMarkdown(message.page ? message.text.replace(/^Page \d+/, '').trimStart() : message.text)" />
+          <div v-else>{{ message.text }}</div>
+        </div>
         <ul v-if="activity.length" class="agent-activity" aria-label="Agent activity">
           <li v-for="(event, index) in activity" :key="index">{{ event.label }}{{ event.status === 'running' ? '…' : event.status === 'completed' ? ' ✓' : '' }}</li>
         </ul>
-        <p v-if="delta" data-role="assistant">{{ delta }}</p>
+        <div v-if="delta" class="agent-bubble agent-markdown" data-role="assistant" @click="clickMessage" v-html="renderAgentMarkdown(delta)" />
         <p v-else-if="pending && !activity.length" role="status">Waiting for MuseAgent…</p>
         <p v-if="synthesisStatus" role="status">{{ synthesisStatus }}</p>
         <p v-if="standalone && activeReview" role="status">
@@ -387,7 +400,7 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="problem" role="alert" class="agent-chat-error">{{ problem }}</p>
       <div v-show="customComposer" class="agent-chat-composer"><slot name="composer" /></div>
-      <form v-if="!customComposer" class="agent-chat-form" @submit.prevent="send">
+      <form v-if="!customComposer && state?.context_available !== false" class="agent-chat-form" @submit.prevent="send">
         <label v-if="operation === 'review'">Review scope
           <select v-model="scope">
             <option value="project">Project (all pages by default)</option>
@@ -403,7 +416,7 @@ onBeforeUnmount(() => {
           <strong>{{ { edit: 'Edit Kern', review: 'Review pages', locate: 'Locate in score' }[operation] }}</strong>
           <button type="button" class="text-button" @click="setOperation('ask'); input = ''">Back to chat</button>
         </div>
-        <textarea v-model="input" :rows="operation === 'review' ? 5 : 3" maxlength="4000"
+        <textarea v-model="input" @keydown.enter="submitOnEnter" :rows="operation === 'review' ? 5 : 3" maxlength="4000"
           :aria-label="operation === 'review' ? 'Review instructions' : 'Message'" />
         <p v-if="state && !state.available">Connect a model on the server to use MuseAgent.</p>
         <p v-else-if="!validRange">Choose a range from 1 to {{ totalPages }}.</p>
@@ -438,8 +451,19 @@ onBeforeUnmount(() => {
 .agent-chat-buttons { display: flex; flex-shrink: 0; }
 .agent-chat-picker select { flex: 1; min-width: 0; }
 .agent-chat-history { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: start; gap: .5rem; padding: .8rem; }
-.agent-chat-history p { font-size: .88rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 76ch; }
+.agent-chat-history > p, .agent-bubble { font-size: .88rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-width: min(100%, 76ch); }
 .agent-chat-history [data-role] { background: var(--pale); border-radius: 9px; padding: .5rem .65rem; }
+.agent-markdown { white-space: normal; }
+.agent-markdown :deep(p), .agent-markdown :deep(pre), .agent-markdown :deep(ul),
+.agent-markdown :deep(ol), .agent-markdown :deep(blockquote), .agent-markdown :deep(table) { margin: 0 0 .55rem; }
+.agent-markdown :deep(:last-child) { margin-bottom: 0; }
+.agent-markdown :deep(h1), .agent-markdown :deep(h2), .agent-markdown :deep(h3) { font-size: 1em; margin: .45rem 0 .2rem; }
+.agent-markdown :deep(a) { color: var(--brand); text-decoration: underline; }
+.agent-markdown :deep(pre), .agent-markdown :deep(table) { display: block; max-width: 100%; overflow: auto; }
+.agent-markdown :deep(code) { background: #dce8fa; border-radius: 3px; padding: .08rem .2rem; }
+.agent-markdown :deep(pre code) { display: block; padding: .5rem; }
+.agent-markdown :deep(th), .agent-markdown :deep(td) { padding: .2rem .4rem; border: 1px solid var(--line); }
+.agent-markdown :deep(blockquote) { border-left: 3px solid var(--line); padding-left: .5rem; }
 .agent-chat-history [data-role="user"] { align-self: end; background: #f1eaf9; }
 .agent-activity { color: var(--muted); list-style: none; font-size: .8rem; margin: 0; padding: 0; }
 .agent-chat-composer, .agent-chat-form { flex: 0 1 auto; max-height: 73%; overflow: auto; border-top: 1px solid var(--line); }

@@ -1,8 +1,9 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowUpRight, Plus } from '@lucide/vue'
+import { ArrowUpRight, Plus, Trash2 } from '@lucide/vue'
 import AssistantChat from './AssistantChat.vue'
 import { agentApi } from './agentApi.js'
+import { contextLink, inAppClick } from './agentContext.js'
 import { lineChanges } from './kernReview.js'
 
 const props = defineProps({ threadId: String, scores: Array })
@@ -23,15 +24,20 @@ const state = ref(null)
 const renaming = ref(false)
 const title = ref('')
 const creating = ref(false)
+const deleting = ref(false)
 const current = computed(() => threads.value.find(thread => thread.id === props.threadId))
 const listed = computed(() => threads.value.filter(thread => !filter.value || thread.scope === filter.value))
 const endpoint = computed(() => {
   if (!current.value) return null
-  const { scope, resource } = current.value
+  const { scope, resource, id, context_available } = current.value
+  if (context_available === false || (scope === 'omr' && !project.value?.total_pages)) {
+    return '/api/agent/threads/' + encodeURIComponent(id)
+  }
   if (scope === 'score') return '/api/scores/' + encodeURIComponent(resource) + '/chat'
   if (scope === 'omr') return '/api/omr/' + encodeURIComponent(resource) + '/pages/' + page.value + '/chat'
   return '/api/assistant/' + scope
 })
+const activeContext = computed(() => current.value && contextLink(current.value, page.value))
 const mode = computed(() => current.value?.scope === 'score' ? 'reader' : current.value?.scope)
 const local = computed(() => current.value?.scope === 'score' && current.value.resource.startsWith('local-'))
 const ready = computed(() => !local.value && (current.value?.scope !== 'omr' || Boolean(pageDetail.value?.text)))
@@ -44,8 +50,8 @@ let projectRequest
 let pageRequest
 
 function upsert(thread) {
-  const { id, scope, resource, title, created_at, updated_at } = thread
-  const updated = { id, scope, resource, title, created_at, updated_at }
+  const { id, scope, resource, title, created_at, updated_at, context_title, context_available, context_page } = thread
+  const updated = { id, scope, resource, title, created_at, updated_at, context_title, context_available, context_page }
   threads.value = [updated, ...threads.value.filter(entry => id !== entry.id)]
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
 }
@@ -66,10 +72,13 @@ async function loadProject() {
   projectRequest?.abort()
   const request = new AbortController()
   projectRequest = request
-  if (current.value?.scope !== 'omr') return
+  if (current.value?.scope !== 'omr' || current.value.context_available === false) return
   try {
     const result = await agentApi('/api/omr/' + encodeURIComponent(current.value.resource), { signal: request.signal })
-    if (!request.signal.aborted) project.value = result
+    if (!request.signal.aborted) {
+      page.value = Math.min(page.value, result.total_pages || 1)
+      project.value = result
+    }
   } catch (error) {
     if (!request.signal.aborted) problem.value = error.message
   }
@@ -126,6 +135,27 @@ async function rename() {
   }
 }
 
+function openContext(event, thread, number) {
+  if (!inAppClick(event)) return
+  event.preventDefault()
+  emit('workspace', thread, number)
+}
+
+async function remove() {
+  const thread = current.value
+  if (!thread || deleting.value || !window.confirm(`Delete “${thread.title}” and its messages?`)) return
+  deleting.value = true
+  try {
+    await agentApi('/api/agent/threads/' + encodeURIComponent(thread.id), { method: 'DELETE' })
+    threads.value = threads.value.filter(item => item.id !== thread.id)
+    if (props.threadId === thread.id) emit('select', listed.value[0]?.id || '', true)
+  } catch (error) {
+    problem.value = error.message
+  } finally {
+    deleting.value = false
+  }
+}
+
 watch(newScope, async scope => {
   newResource.value = ''
   if (scope === 'omr' && !projectList.value.length) {
@@ -134,7 +164,7 @@ watch(newScope, async scope => {
   }
 })
 watch(() => current.value?.id, () => {
-  page.value = 1
+  page.value = current.value?.context_page || 1
   project.value = null
   state.value = null
   renaming.value = false
@@ -182,20 +212,26 @@ void load()
       </label>
       <div class="agent-session-list">
         <p v-if="!listed.length">{{ loading ? 'Loading conversations…' : 'No conversations here yet.' }}</p>
-        <a v-for="thread in listed" :key="thread.id" :href="'/agent/' + thread.id"
-          :aria-current="thread.id === threadId ? 'page' : undefined" @click.prevent="emit('select', thread.id)">
-          <strong>{{ thread.title }}</strong><small>{{ scopes[thread.scope] }}</small>
-        </a>
+        <div v-for="thread in listed" :key="thread.id" class="agent-session-entry">
+          <a :href="'/agent/' + thread.id" :aria-current="thread.id === threadId ? 'page' : undefined"
+            @click="inAppClick($event) && ($event.preventDefault(), emit('select', thread.id))">
+            <strong>{{ thread.title }}</strong>
+          </a>
+          <a v-if="contextLink(thread)" class="agent-context-link" :href="contextLink(thread)"
+            @click="openContext($event, thread)">{{ thread.context_title }} <ArrowUpRight :size="12" /></a>
+          <small v-else>{{ thread.context_title }} · Unavailable</small>
+        </div>
       </div>
     </aside>
     <div class="agent-page-chat">
       <p v-if="problem" class="agent-page-error" role="alert">{{ problem }}</p>
       <template v-if="current">
         <div class="agent-resource-bar">
-          <button v-if="current.scope !== 'general'" type="button" class="secondary"
-            @click="emit('workspace', current, page)">{{ current.scope === 'score' ? 'Open Reader' : current.scope === 'omr' ? 'Open OMR' : 'Open Library' }}
-            <ArrowUpRight :size="15" />
-          </button>
+          <a v-if="activeContext" class="secondary" :href="activeContext"
+            @click="openContext($event, current, page)">{{ current.context_title }} <ArrowUpRight :size="15" /></a>
+          <span v-else>{{ current.context_title }} · Unavailable</span>
+          <button type="button" class="icon-button agent-delete" aria-label="Delete conversation" title="Delete conversation"
+            :disabled="deleting || state?.run?.state === 'running'" @click="remove"><Trash2 :size="17" /></button>
           <label v-if="project?.total_pages">Page
             <select v-model.number="page" aria-label="OMR page">
               <option v-for="item in project.pages" :key="item.number" :value="item.number">{{ item.number }}</option>
@@ -212,7 +248,7 @@ void load()
             <pre><template v-for="(change, index) in reviewDiff" :key="index"><span :data-change="change.added ? 'add' : change.removed ? 'remove' : ''">{{ change.value }}</span></template></pre>
           </details>
         </div>
-        <AssistantChat v-if="endpoint && (mode !== 'omr' || project?.total_pages)"
+        <AssistantChat v-if="endpoint"
           :key="current.id" standalone :endpoint="endpoint" :mode="mode" :selected-thread="current.id"
           :ready="ready" :page-number="page" :guidance="current.title"
           @thread="updateState" @select-page="page = $event" @open-score="emit('open-score', $event)" />
@@ -230,8 +266,12 @@ void load()
 .agent-session-form label, .agent-filter { display: grid; gap: .3rem; font-size: .82rem; }
 .agent-session-form select, .agent-session-form input, .agent-filter select { width: 100%; min-width: 0; }
 .agent-session-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: .2rem; }
-.agent-session-list a { display: grid; gap: .25rem; padding: .6rem; border-radius: 8px; overflow-wrap: anywhere; font-size: .87rem; }
-.agent-session-list a[aria-current], .agent-session-list a:hover { background: var(--pale); }
+.agent-session-entry { display: grid; gap: .1rem; border-radius: 8px; overflow-wrap: anywhere; }
+.agent-session-entry:has(a[aria-current]), .agent-session-entry:hover { background: var(--pale); }
+.agent-session-entry > a:first-child { padding: .42rem .6rem .1rem; font-size: .87rem; }
+.agent-session-entry small, .agent-context-link { padding: 0 .6rem .4rem; font-size: .78rem; }
+.agent-context-link { color: var(--brand); }
+.agent-context-link svg { vertical-align: middle; }
 .agent-session-list small, .agent-session-list p, .agent-page-empty { color: var(--muted); }
 .agent-page-chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .agent-page-chat :deep(.agent-chat) { flex: 1; }

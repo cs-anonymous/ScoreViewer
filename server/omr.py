@@ -318,9 +318,13 @@ class OmrJobs:
 
     def project_context(self, key: str, request: Request):
         owner = self.owner_for(request)
+        return Context(owner, 'omr', key, self.project_title(key, owner))
+
+    def project_title(self, key, owner):
         with self.database() as db:
             job = self.find_job(db, key, owner)
-        return Context(owner, 'omr', key, job['title'] or job['filename'])
+            summary = self.summary(db, job, [])
+        return summary['score_title'] or job['title'] or job['filename']
 
     def chat_context(self, key: str, number: int, request: Request, kern=None, *, require_recognition=False):
         project = self.project_context(key, request)

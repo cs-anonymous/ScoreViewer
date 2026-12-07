@@ -344,3 +344,7 @@ dialog p[role=alert] { color: #853b20; }
   .assistant-layout > .workspace-content, .assistant-layout > .home-page { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
   .assistant-layout > .assistant-dock { border-left: 0; }
 }
+
+.library-file-row { display: flex; align-items: center; gap: .25rem; }
+.library-file-row .file-row { min-width: 0; }
+.agent-delete:hover { color: #a33d35; background: #fff0ed; }

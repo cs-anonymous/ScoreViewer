@@ -5,6 +5,7 @@ from unittest import TestCase
 
 from fastapi import HTTPException
 
+from .agent_store import thread_summary
 from .omr import OmrJobs
 
 
@@ -56,3 +57,26 @@ class AgentStoreTests(TestCase):
         with self.assertRaises(HTTPException) as error:
             self.store.events('bob', 'running', first)
         self.assertEqual(error.exception.status_code, 404)
+
+    def test_conversation_titles_and_owner_scoped_deletion(self):
+        self.jobs.prepare_database()
+        with self.jobs.database() as db:
+            automatic = self.store.create(db, 'alice', 'score', 'piece', 'Song title', automatic=True)['id']
+            custom = self.store.create(db, 'alice', 'score', 'piece', 'Song title')['id']
+        self.store.start('sample-run', automatic, 'ask', 0, '  Explain the form\n briefly ')
+        threads = {item['id']: thread_summary(item, 'Song title') for item in self.store.list_threads('alice')}
+        self.assertEqual(threads[automatic]['title'], 'Explain the form briefly')
+        self.assertEqual(threads[automatic]['context_title'], 'Song title')
+        self.assertEqual(threads[custom]['title'], 'Song title')
+        with self.assertRaises(HTTPException) as blocked:
+            self.store.delete('alice', automatic)
+        self.assertEqual(blocked.exception.status_code, 409)
+        self.store.finish('sample-run', automatic, 'The form is ABA.')
+        with self.assertRaises(HTTPException) as forbidden:
+            self.store.delete('bob', automatic)
+        self.assertEqual(forbidden.exception.status_code, 404)
+        self.store.delete('alice', automatic)
+        self.assertEqual([item['id'] for item in self.store.list_threads('alice')], [custom])
+        with self.assertRaises(HTTPException) as deleted:
+            self.store.events('alice', 'sample-run', 0)
+        self.assertEqual(deleted.exception.status_code, 404)

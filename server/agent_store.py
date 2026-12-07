@@ -12,6 +12,28 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+THREAD_DETAILS = """t.*, (SELECT text FROM agent_messages m WHERE m.thread=t.id AND m.role='user'
+    ORDER BY seq LIMIT 1) AS first_prompt,
+    (SELECT page FROM agent_runs r WHERE r.thread=t.id AND r.page>0 ORDER BY r.rowid DESC LIMIT 1) AS context_page"""
+LEGACY_TITLES = {'Score conversation', 'OMR conversation', 'Library conversation', 'General conversation', 'Local score'}
+
+
+def thread_summary(thread, context_title=None, *, context_available=True):
+    title = thread['title']
+    automatic = thread['automatic_title']
+    if automatic or (automatic is None and (title in LEGACY_TITLES or title == context_title)):
+        prompt = thread['first_prompt'] or ''
+        if prompt.startswith(('Page ', 'Pages ')) and ' · Generate annotations' in prompt.partition('\n')[0]:
+            title = prompt.partition('\n')[0].replace(' · Generate annotations', ' · Annotations')
+        else:
+            title = ' '.join(prompt.split())
+        title = (title[:68].rstrip() + '…' if len(title) > 68 else title) or 'New conversation'
+    return {key: thread[key] for key in ('id', 'scope', 'resource', 'created_at', 'updated_at')} | {
+        'title': title, 'context_title': context_title, 'context_available': context_available,
+        'context_page': thread['context_page'],
+    }
+
+
 class AgentStore:
     def __init__(self, database):
         self.database = database
@@ -45,6 +67,11 @@ class AgentStore:
             CREATE TABLE IF NOT EXISTS agent_migrations (name TEXT PRIMARY KEY);
         """)
         db.execute('BEGIN IMMEDIATE')
+        columns = {row['name'] for row in db.execute('PRAGMA table_info(agent_threads)')}
+        if 'automatic_title' not in columns:
+            db.execute('ALTER TABLE agent_threads ADD COLUMN automatic_title INTEGER')
+        if 'local_title' not in columns:
+            db.execute('ALTER TABLE agent_threads ADD COLUMN local_title TEXT')
         if not db.execute("SELECT 1 FROM agent_migrations WHERE name='chatkit'").fetchone():
             self.import_chatkit(db)
             db.execute("INSERT INTO agent_migrations VALUES ('chatkit')")
@@ -64,7 +91,7 @@ class AgentStore:
             title = raw.get('title') or {'score': 'Score conversation', 'omr': 'OMR conversation',
                                         'library': 'Library conversation', 'general': 'General conversation'}[scope]
             created = raw.get('created_at') or now()
-            db.execute('INSERT INTO agent_threads VALUES (?,?,?,?,?,?,?)',
+            db.execute('INSERT INTO agent_threads (id,owner,scope,resource,title,created_at,updated_at) VALUES (?,?,?,?,?,?,?)',
                        (row['id'], row['owner'], scope, resource, title, created, created))
             for item in db.execute('SELECT item FROM omr_chat_items WHERE thread=? ORDER BY position', (row['id'],)):
                 item = json.loads(item['item'])
@@ -90,7 +117,8 @@ class AgentStore:
 
     @staticmethod
     def thread(db, owner, thread_id, scope=None, resource=None):
-        row = db.execute('SELECT * FROM agent_threads WHERE owner=? AND id=?', (owner, thread_id)).fetchone()
+        row = db.execute(f'SELECT {THREAD_DETAILS} FROM agent_threads t WHERE owner=? AND id=?',
+                         (owner, thread_id)).fetchone()
         if row is None or (scope is not None and (row['scope'], row['resource']) != (scope, resource)):
             raise HTTPException(404, 'MuseAgent conversation not found.')
         return dict(row)
@@ -98,31 +126,43 @@ class AgentStore:
     def rename(self, owner, thread_id, title):
         with self.database() as db:
             self.thread(db, owner, thread_id)
-            db.execute('UPDATE agent_threads SET title=? WHERE id=?', (title, thread_id))
+            db.execute('UPDATE agent_threads SET title=?, automatic_title=0 WHERE id=?', (title, thread_id))
             return self.thread(db, owner, thread_id)
+
+    def delete(self, owner, thread_id):
+        with self.database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.thread(db, owner, thread_id)
+            if db.execute("SELECT 1 FROM agent_runs WHERE thread=? AND state='running'", (thread_id,)).fetchone():
+                raise HTTPException(409, 'Finish or stop the active run before deleting this conversation.')
+            db.execute('UPDATE project_reviews SET thread=NULL, agent_run=NULL WHERE thread=?', (thread_id,))
+            db.execute('DELETE FROM agent_threads WHERE id=?', (thread_id,))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='omr_chat_threads'").fetchone():
+                db.execute('DELETE FROM omr_chat_items WHERE thread=?', (thread_id,))
+                db.execute('DELETE FROM omr_chat_threads WHERE id=?', (thread_id,))
 
     def list_threads(self, owner, scope=None, resource=None):
         with self.database() as db:
-            return [dict(row) for row in db.execute("""
-                SELECT id, scope, resource, title, created_at, updated_at FROM agent_threads
+            return [dict(row) for row in db.execute(f"""
+                SELECT {THREAD_DETAILS} FROM agent_threads t
                 WHERE owner=? AND (? IS NULL OR (scope=? AND resource=?))
                 ORDER BY updated_at DESC, rowid DESC
             """, (owner, scope, scope, resource))]
 
     @staticmethod
-    def create(db, owner, scope, resource, title):
+    def create(db, owner, scope, resource, title, *, automatic=False, local_title=None):
         stamp = now()
         thread_id = uuid4().hex
-        db.execute('INSERT INTO agent_threads VALUES (?,?,?,?,?,?,?)',
-                   (thread_id, owner, scope, resource, title, stamp, stamp))
+        db.execute('INSERT INTO agent_threads VALUES (?,?,?,?,?,?,?,?,?)',
+                   (thread_id, owner, scope, resource, title, stamp, stamp, automatic, local_title))
         return AgentStore.thread(db, owner, thread_id)
 
-    def scoped_thread(self, db, owner, scope, resource, title):
+    def scoped_thread(self, db, owner, scope, resource, title, *, local_title=None):
         row = db.execute("""
             SELECT * FROM agent_threads WHERE owner=? AND scope=? AND resource=?
             ORDER BY updated_at DESC, rowid DESC LIMIT 1
         """, (owner, scope, resource)).fetchone()
-        return dict(row) if row else self.create(db, owner, scope, resource, title)
+        return dict(row) if row else self.create(db, owner, scope, resource, title, automatic=True, local_title=local_title)
 
     @staticmethod
     def add_message(db, thread, role, message, *, item_id=None, page=None, activity=False, created=None):

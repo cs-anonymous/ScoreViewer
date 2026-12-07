@@ -18,7 +18,7 @@ from filelock import FileLock, Timeout
 from pydantic import BaseModel, PositiveInt, StringConstraints, ValidationError
 
 from .agent_model import available, run_agent
-from .agent_store import AgentStore
+from .agent_store import AgentStore, thread_summary
 from .omr_assistant import (
     AssistantMessage, AssistantRequest, CatalogQuery, ChatText, KernText,
     annotation_context, catalog_results, locate_in_score, propose_kern, vision_image,
@@ -57,6 +57,7 @@ class NewConversation(BaseModel):
     scope: Scope = 'general'
     resource: str = ''
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
+    local_title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)] | None = None
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,7 @@ class Context:
     owner: str
     scope: Scope
     resource: str = ''
-    title: str = 'General conversation'
+    title: str = 'Home'
     page: int = 0
     kern: str | None = None
     revision: str | None = None
@@ -106,21 +107,29 @@ class OmrChat:
 
     def state(self, context, selected=None):
         owner, scope, resource = context.binding
+        local_title = context.title if resource.startswith('local-') and context.title != 'Local score' else None
         with self.store.database() as db:
             if selected:
                 thread = self.store.thread(db, owner, selected, scope, resource)
             else:
                 db.execute('BEGIN IMMEDIATE')
-                thread = self.store.scoped_thread(db, owner, scope, resource, context.title)
+                thread = self.store.scoped_thread(db, owner, scope, resource, context.title, local_title=local_title)
+            if local_title and thread['local_title'] != local_title:
+                db.execute('UPDATE agent_threads SET local_title=? WHERE id=?', (local_title, thread['id']))
+        state = self.store.state(owner, thread['id'], scope, resource, context.page)
         return {
-            **self.store.state(owner, thread['id'], scope, resource, context.page),
-            'threads': self.store.list_threads(*context.binding),
+            **thread_summary(state, state['local_title'] or context.title),
+            **{key: state[key] for key in ('messages', 'run', 'suggestion', 'annotations')},
+            'threads': [thread_summary(item, item['local_title'] or context.title)
+                        for item in self.store.list_threads(*context.binding)],
             'available': available(), 'inspire_available': context.inspire_available,
         }
 
-    def create(self, context, title):
+    def create(self, context, title, local_title=None):
         with self.store.database() as db:
-            return self.store.create(db, *context.binding, title or context.title)
+            label = local_title or context.title
+            thread = self.store.create(db, *context.binding, title or label, automatic=title is None, local_title=local_title)
+            return thread_summary(thread, label)
 
     def thread(self, context, thread_id):
         with self.store.database() as db:

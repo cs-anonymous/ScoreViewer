@@ -22,6 +22,7 @@ from pydantic import BaseModel, StringConstraints, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from .accounts import Accounts
+from .agent_store import thread_summary
 from .agent_tools import start_mcp_job
 from . import history
 from .annotation_assistant import ProposalRequest, assistant_scope, propose
@@ -231,9 +232,12 @@ def find_score(key: str, owner: str) -> Score:
 
 def export_omr_score(key: str, labels: dict, text: str, owner: str):
     score = NewScore(**labels, text=text)
-    if (MANAGED / key).is_dir():
-        return managed_score(key, owner).detail()
-    return write_managed_score(key, score, owner)
+    with managed_score_lock(key):
+        if (MANAGED / key).is_dir():
+            return managed_score(key, owner).detail()
+        if (MANAGED / '.deleted' / key).exists():
+            key = uuid4().hex
+        return write_managed_score(key, score, owner)
 
 
 accounts = Accounts(DATA / 'accounts')
@@ -347,6 +351,26 @@ def get_score(key: str, request: Request):
     return find_score(key, accounts.owner(request)).detail()
 
 
+def managed_score_lock(key):
+    return FileLock(str(MANAGED / '.locks' / (key + '.lock')))
+
+
+@app.delete('/api/scores/{key}', status_code=204)
+def delete_score(key: str, request: Request):
+    owner = accounts.owner(request)
+    score = find_score(key, owner)
+    if not score.writable:
+        raise HTTPException(403, 'Only scores in My Library can be deleted.')
+    with managed_score_lock(key):
+        directory = managed_score(key, owner).path.parent
+        deleted = MANAGED / '.deleted'
+        deleted.mkdir(exist_ok=True)
+        with omr.database() as db:
+            db.execute('UPDATE jobs SET library_id=NULL WHERE owner=? AND library_id=?', (owner, key))
+            directory.rename(deleted / key)
+    return Response(status_code=204)
+
+
 def annotation_score(key, request):
     owner = accounts.owner(request)
     score = find_score(key, owner)
@@ -354,7 +378,7 @@ def annotation_score(key, request):
 
 
 def annotation_lock(score):
-    return FileLock(str(score.path.with_suffix('.lock'))) if score.writable else nullcontext()
+    return managed_score_lock(score.id) if score.writable else nullcontext()
 
 
 def annotation_revision(score, revision):
@@ -456,11 +480,11 @@ def local_score(key):
     return re.fullmatch(r'local-(?:[0-9a-f]{64}|[0-9a-f-]{36})', key) is not None
 
 
-def reader_chat_context(key, request, kern=None, *, include_text=False):
+def reader_chat_context(key, request, kern=None, *, include_text=False, local_title=None):
     owner = accounts.owner(request)
     read_only = request.query_params.get('view') == 'melody'
     if local_score(key):
-        return Context(owner, 'score', key, 'Local score', kern=kern, read_only=read_only,
+        return Context(owner, 'score', key, local_title or 'Local score', kern=kern, read_only=read_only,
                        inspire_available=bool(inspire_configuration()))
     score = find_score(key, owner)
     groups = None
@@ -482,14 +506,14 @@ def reader_chat_context(key, request, kern=None, *, include_text=False):
 
 
 @app.get('/api/scores/{key}/chat')
-def reader_chat_state(key: str, request: Request, thread: str | None = None):
-    return omr.chat.state(reader_chat_context(key, request), thread)
+def reader_chat_state(key: str, request: Request, thread: str | None = None, local_title: Title | None = None):
+    return omr.chat.state(reader_chat_context(key, request, local_title=local_title), thread)
 
 
 def workspace_chat_context(workspace, request):
     owner = accounts.owner(request)
     if workspace == 'library':
-        return Context(owner, 'library', title='Library conversation', catalog=lambda: library_metadata(owner))
+        return Context(owner, 'library', title='Library', catalog=lambda: library_metadata(owner))
     if workspace not in {'general', 'home', 'account', 'omr', 'reader', 'melody'}:
         raise HTTPException(404, 'Workspace not found.')
     return Context(owner, 'general')
@@ -522,7 +546,43 @@ def reader_chat_decide(key: str, decision: ReviewDecision, request: Request):
 
 @app.get('/api/agent/threads')
 def list_agent_conversations(request: Request):
-    return omr.chat.store.list_threads(accounts.owner(request))
+    owner = accounts.owner(request)
+    threads = omr.chat.store.list_threads(owner)
+    shared_ids = {item['resource'] for item in threads if item['scope'] == 'score' and
+                  item['resource'].startswith(('sample-', 'library-', 'compact-'))}
+    shared = {score.id: score.title for score in read_only_scores() if score.id in shared_ids} if shared_ids else {}
+    return [agent_thread_summary(item, owner, shared) for item in threads]
+
+
+def agent_thread_summary(thread, owner, shared=None):
+    key = thread['resource']
+    scope = thread['scope']
+    if scope == 'general':
+        return thread_summary(thread, 'Home')
+    if scope == 'library':
+        return thread_summary(thread, 'Library')
+    try:
+        if scope == 'omr':
+            return thread_summary(thread, omr.project_title(key, owner))
+        if local_score(key):
+            return thread_summary(thread, thread['local_title'] or 'Local score')
+        if shared is not None and key.startswith(('sample-', 'library-', 'compact-')):
+            if key not in shared:
+                return thread_summary(thread, 'Unavailable score', context_available=False)
+            return thread_summary(thread, shared[key])
+        return thread_summary(thread, find_score(key, owner).title)
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+        if scope == 'score' and re.fullmatch(r'[0-9a-f]{32}', key):
+            try:
+                labels = json.loads((MANAGED / '.deleted' / key / 'metadata.json').read_text(encoding='utf-8'))
+                if labels['owner'] == owner:
+                    return thread_summary(thread, labels['title'], context_available=False)
+            except FileNotFoundError:
+                pass
+        label = 'Unavailable project' if scope == 'omr' else 'Unavailable score'
+        return thread_summary(thread, label, context_available=False)
 
 
 @app.post('/api/agent/threads', status_code=201)
@@ -535,12 +595,28 @@ def create_agent_conversation(conversation: NewConversation, request: Request):
         context = reader_chat_context(conversation.resource, request)
     else:
         context = omr.project_context(conversation.resource, request)
-    return omr.chat.create(context, conversation.title)
+    return omr.chat.create(context, conversation.title, conversation.local_title if local_score(context.resource) else None)
+
+
+@app.get('/api/agent/threads/{thread}')
+def agent_conversation_history(thread: str, request: Request):
+    owner = accounts.owner(request)
+    with omr.database() as db:
+        item = omr.chat.store.thread(db, owner, thread)
+    state = omr.chat.store.state(owner, thread, item['scope'], item['resource'], item['context_page'] or 0)
+    return {**agent_thread_summary(item, owner), 'messages': state['messages'], 'available': False}
 
 
 @app.patch('/api/agent/threads/{thread}')
 def rename_agent_conversation(thread: str, title: ConversationTitle, request: Request):
-    return omr.chat.store.rename(accounts.owner(request), thread, title.title)
+    owner = accounts.owner(request)
+    return agent_thread_summary(omr.chat.store.rename(owner, thread, title.title), owner)
+
+
+@app.delete('/api/agent/threads/{thread}', status_code=204)
+def delete_agent_conversation(thread: str, request: Request):
+    omr.chat.store.delete(accounts.owner(request), thread)
+    return Response(status_code=204)
 
 
 @app.get('/api/agent/runs/{run}/events')
@@ -692,7 +768,7 @@ async def start_inspire(key: str, request: Request, snapshot: InspireRequest):
 
     def save(render_id, directory):
         if source and source.writable:
-            with FileLock(str(source.path.with_suffix('.lock'))):
+            with managed_score_lock(source.id):
                 if source.detail()['revision'] == revision:
                     attach_performance(source.path.parent, render_id, directory)
                     return source.id
@@ -733,10 +809,17 @@ def inspire_status(key: str, request: Request):
 
 @app.put('/api/scores/{key}')
 def save_score(key: str, updated: UpdatedScore, request: Request):
-    score = find_score(key, accounts.owner(request))
+    owner = accounts.owner(request)
+    score = find_score(key, owner)
     if not score.writable:
         raise HTTPException(403, 'Save a copy of this score before editing its stored version.')
-    with FileLock(str(score.path.with_suffix('.lock'))), history.score_database(score.path.parent) as db:
+    with managed_score_lock(key):
+        return save_score_version(managed_score(key, owner), updated)
+
+
+def save_score_version(score, updated):
+    key = score.id
+    with history.score_database(score.path.parent) as db:
         db.execute('BEGIN IMMEDIATE')
         current = score.describe(score.version_data(db))
         if updated.revision != current['revision']:
@@ -754,7 +837,7 @@ def score_history(key: str, request: Request):
     score = find_score(key, accounts.owner(request))
     if not score.writable:
         return {'versions': []}
-    with history.score_database(score.path.parent) as db:
+    with managed_score_lock(key), history.score_database(managed_score(key, accounts.owner(request)).path.parent) as db:
         if not history.latest(db, key):
             db.execute('BEGIN IMMEDIATE')
             if not history.latest(db, key):
@@ -776,7 +859,7 @@ def restore_score_history(key: str, restore: history.RestoreVersion, request: Re
     score = find_score(key, accounts.owner(request))
     if not score.writable:
         raise HTTPException(403, 'Save a private copy before restoring a version.')
-    with FileLock(str(score.path.with_suffix('.lock'))), history.score_database(score.path.parent) as db:
+    with managed_score_lock(key), history.score_database(managed_score(key, accounts.owner(request)).path.parent) as db:
         db.execute('BEGIN IMMEDIATE')
         snapshot = history.restore_snapshot(db, key, restore)
         parts = history.snapshot_parts(db, snapshot)
@@ -814,6 +897,7 @@ def web_app():
 
 
 @app.get('/omr/{task_id}', include_in_schema=False)
+@app.get('/reader/{task_id}', include_in_schema=False)
 @app.get('/melody/{task_id}', include_in_schema=False)
 def score_workspace(task_id: str):
     return web_app()

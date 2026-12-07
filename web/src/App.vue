@@ -11,6 +11,7 @@ import ReaderAnnotations from './ReaderAnnotations.vue'
 import AccountPage from './AccountPage.vue'
 import AssistantChat from './AssistantChat.vue'
 import AgentPage from './AgentPage.vue'
+import { contextLink } from './agentContext.js'
 import VersionHistory from './VersionHistory.vue'
 import { kernChanges, sourceHash } from './kernReview.js'
 import BrandLink from './BrandLink.vue'
@@ -55,6 +56,7 @@ const scores = ref([])
 const tabs = ref([])
 const activeKey = ref(null)
 const route = ref(location.pathname)
+let routeLocation = location.pathname + location.search
 const homeSessionProblem = ref('')
 const sessionLoading = ref(true)
 let postAuthRoute
@@ -148,7 +150,9 @@ const omrAgentThread = computed(() => assistantThread.value?.scope === 'omr' &&
 const workspaceAgentThread = computed(() => assistantThread.value &&
   (route.value === '/library' ? assistantThread.value.scope === 'library' : assistantThread.value.scope === 'general') ?
   assistantThread.value.id : undefined)
-const reader = computed(() => route.value === '/reader' || melodyRoute.value)
+const readerRoute = computed(() => route.value === '/reader' || route.value.startsWith('/reader/'))
+const linkedScore = computed(() => readerRoute.value ? route.value.split('/')[2] : undefined)
+const reader = computed(() => readerRoute.value || melodyRoute.value)
 const scoreAssistantMode = computed(() => melodyRoute.value ? 'melody' : 'reader')
 const generalAssistantMode = computed(() => reader.value ? scoreAssistantMode.value :
   route.value === '/library' ? 'library' : accountRoute.value ? 'account' : omrRoute.value ? 'omr' : 'home')
@@ -385,8 +389,8 @@ async function chooseRecording(recording) {
 }
 
 function navigate(path, leavingChecked = false) {
-  if (!leavingChecked && route.value !== path && omr.value?.canLeave?.() === false) return
-  if (route.value !== path) history.pushState(null, '', path)
+  if (!leavingChecked && route.value !== path.split('?')[0] && omr.value?.canLeave?.() === false) return
+  if (location.pathname + location.search !== path) history.pushState(null, '', path)
   setRoute()
 }
 
@@ -399,27 +403,25 @@ function toggleAssistant(open = !assistantOpen.value) {
 }
 
 function selectAgentThread(id, replace = false) {
+  const path = id ? '/agent/' + encodeURIComponent(id) : '/agent'
   if (replace) {
-    history.replaceState(null, '', '/agent/' + encodeURIComponent(id))
+    history.replaceState(null, '', path)
     setRoute()
-  } else navigate('/agent/' + encodeURIComponent(id))
+  } else navigate(path)
 }
 
-async function openAgentWorkspace(thread, requestedPage) {
-  assistantThread.value = thread
-  assistantPage.value = requestedPage || 1
-  assistantExpanded.value = false
-  toggleAssistant(true)
-  if (thread.scope === 'library') navigate('/library')
-  if (thread.scope === 'omr') navigate('/omr/' + encodeURIComponent(thread.resource))
-  if (thread.scope === 'score') {
-    navigate('/reader')
-    if (thread.resource.startsWith('local-')) {
-      const tab = tabs.value.find(item => 'local-' + (item.fingerprint || item.key) === thread.resource)
-      if (tab) activate(tab)
-      else feedback.value = 'Open the local score file in Reader to continue its conversation.'
-    } else await openOmrScore(thread.resource)
-  }
+function openAgentWorkspace(thread, requestedPage) {
+  const path = contextLink(thread, requestedPage ?? thread.context_page)
+  if (path) navigate(path)
+}
+
+function clearDeletedThread(id) {
+  if (assistantThread.value?.id !== id) return
+  const url = new URL(location.href)
+  url.searchParams.delete('thread')
+  history.replaceState(null, '', url)
+  assistantThread.value = null
+  routeLocation = location.pathname + location.search
 }
 
 function handleScoreAgentState(state) {
@@ -445,7 +447,7 @@ function goHome() {
 
 function updateRoute() {
   if (route.value !== location.pathname && omr.value?.canLeave?.() === false) {
-    history.pushState(null, '', route.value)
+    history.pushState(null, '', routeLocation)
     return
   }
   setRoute()
@@ -455,20 +457,39 @@ function setRoute() {
   const previous = route.value
   let destination = location.pathname === '/settings' ? '/account' : location.pathname
   if (!account.value && destination !== '/') {
-    postAuthRoute = destination
+    postAuthRoute = destination + location.search
     destination = '/'
   }
   if (location.pathname !== destination) history.replaceState(null, '', destination)
   route.value = destination
+  routeLocation = destination + location.search
+  const query = new URLSearchParams(location.search)
+  const thread = query.get('thread')
+  if (account.value && thread && !agentRoute.value) {
+    const resource = linkedScore.value || omrTask.value || ''
+    const scope = linkedScore.value ? 'score' : omrTask.value ? 'omr' : destination === '/library' ? 'library' : 'general'
+    assistantThread.value = { id: thread, scope, resource }
+    assistantPage.value = /^\d{1,3}$/.test(query.get('page') || '') ? Math.max(1, Number(query.get('page'))) : 1
+    assistantExpanded.value = false
+    toggleAssistant(true)
+  } else if (!thread) assistantThread.value = null
   if (previous !== route.value && (previous === '/library' || !reader.value)) focus.value = false
   if (!reader.value) audio.pause()
   else if (melodyRoute.value) {
     const id = route.value.split('/')[2]
     if (id && id !== current.value?.id) void openScore(id, true)
-  } else void nextTick(() => {
-    applyPreferences()
-    followPosition(true)
-  })
+  } else {
+    const id = linkedScore.value
+    if (id?.startsWith('local-')) {
+      const tab = tabs.value.find(item => 'local-' + (item.fingerprint || item.key) === id)
+      if (tab && current.value !== tab) activate(tab)
+      else if (!tab) feedback.value = 'Open the local score file in Reader to continue its conversation.'
+    } else if (id && id !== current.value?.id) void openScore(id)
+    void nextTick(() => {
+      applyPreferences()
+      followPosition(true)
+    })
+  }
 }
 
 function toggleMelody() {
@@ -785,10 +806,12 @@ async function locateScoreReference({ line, field, note, signature }) {
   await bridge()?.locate(line, field, note)
 }
 
-function activate(tab, showMelody = false) {
+function activate(tab, showMelody = false, keepWorkspace = false) {
   if (!ready.value) return
+  const resource = tab.id || 'local-' + (tab.fingerprint || tab.key)
+  const isLinked = !showMelody && linkedScore.value === resource
   if (current.value?.key === tab.key) {
-    if (!showMelody) navigate('/reader')
+    if (!showMelody && !isLinked && !keepWorkspace) navigate('/reader')
     return
   }
   syncText()
@@ -804,7 +827,7 @@ function activate(tab, showMelody = false) {
   pages.value = 0
   melodyPage.value = { page: 0, pages: 0 }
   activeKey.value = tab.key
-  navigate(showMelody ? (tab.id ? '/melody/' + tab.id : '/melody') : '/reader')
+  if (!isLinked && !keepWorkspace) navigate(showMelody ? (tab.id ? '/melody/' + tab.id : '/melody') : '/reader')
   try {
     const viewer = bridge()
     viewer.open(tab.text)
@@ -934,16 +957,43 @@ async function openScore(id, showMelody = false) {
   }
 }
 
+async function deleteLibraryScore(score) {
+  if (!score.writable || busy.value) return
+  const tab = tabs.value.find(item => item.id === score.id)
+  if (tab === current.value) syncText()
+  const hasDraft = tab && (tab.dirty || Object.keys(tab.annotationDrafts ?? {}).length)
+  const warning = hasDraft ? ' The open score has unsaved changes.' : ''
+  if (!window.confirm(`Delete “${score.title}” from My Library?${warning}`)) return
+  busy.value = true
+  problem.value = ''
+  feedback.value = ''
+  try {
+    await api('/scores/' + encodeURIComponent(score.id), { method: 'DELETE' }, true)
+    scores.value = scores.value.filter(item => item.id !== score.id)
+    if (tab) removeTab(tab, false)
+    feedback.value = 'Score deleted from My Library.'
+  } catch (error) {
+    problem.value = error.message
+  } finally {
+    busy.value = false
+  }
+}
+
 function closeTab(tab) {
   if (busy.value) return
   if (current.value?.key === tab.key) syncText()
   if ((tab.dirty || Object.keys(tab.annotationDrafts ?? {}).length) && !window.confirm('Close this score and discard its unsaved changes?')) return
+  removeTab(tab)
+}
+
+function removeTab(tab, openNext = true) {
   const index = tabs.value.indexOf(tab)
+  if (index < 0) return
   const wasCurrent = activeKey.value === tab.key
   tabs.value.splice(index, 1)
   if (!wasCurrent) return
   activeKey.value = null
-  if (tabs.value.length) activate(tabs.value[Math.min(index, tabs.value.length - 1)], melodyRoute.value)
+  if (tabs.value.length) activate(tabs.value[Math.min(index, tabs.value.length - 1)], melodyRoute.value, !openNext)
   else {
     clearRecordings()
     resetPlayback()
@@ -1215,8 +1265,8 @@ onBeforeUnmount(() => {
     @assistant="toggleAssistant()" />
     <div v-if="account" v-show="assistantOpen" ref="homeAssistantDock" class="assistant-dock"></div>
     <AssistantChat v-if="account" key="home" mode="general" endpoint="/api/assistant/general"
-      :dock="homeAssistantDock" :open="assistantOpen" :expanded="assistantExpanded"
-      @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded" @open-agent="selectAgentThread" />
+      :selected-thread="workspaceAgentThread" :dock="homeAssistantDock" :open="assistantOpen" :expanded="assistantExpanded"
+      @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded" @open-agent="selectAgentThread" @deleted="clearDeletedThread" />
   </div>
 
   <div v-if="account" v-show="route !== '/'" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader, 'agent-app': agentRoute }">
@@ -1279,21 +1329,21 @@ onBeforeUnmount(() => {
       :upload-sound-font="uploadSoundFont" :remove-sound-font="removeSoundFont" :sign-out="signOut" />
 
     <LibraryPage v-if="route === '/library'" :scores="scores" :tabs="tabs" :loading="loadingLibrary"
-      :settings="pageSettings.library" @open="openScore" @import="filePicker.click()" />
+      :settings="pageSettings.library" :busy="busy" @open="openScore" @import="filePicker.click()" @delete="deleteLibraryScore" />
 
     <OmrPage v-if="omrRoute" ref="omr" :task-id="omrTask" :sound-font="soundFont"
       :settings="pageSettings.omr" :rate="rate" :assistant-dock="assistantDock" :assistant-open="assistantOpen"
       :assistant-expanded="assistantExpanded" :assistant-thread="omrAgentThread" :initial-page="assistantPage"
       @assistant-toggle="toggleAssistant" @assistant-expand="assistantExpanded = !assistantExpanded"
-      @open-agent="selectAgentThread"
+      @open-agent="selectAgentThread" @deleted="clearDeletedThread"
       @rate="rate = $event" @navigate="navigate" @open-score="openOmrScore" />
 
-    <AssistantChat v-if="route !== '/' && !agentRoute && !(omrRoute && omrTask) && !(reader && current)"
+    <AssistantChat v-if="route !== '/' && !agentRoute && !linkedScore && !(omrRoute && omrTask) && !(reader && current)"
       :key="generalAssistantMode" :mode="generalAssistantMode === 'library' ? 'library' : 'general'"
       :endpoint="'/api/assistant/' + generalAssistantMode" :selected-thread="workspaceAgentThread" :dock="assistantDock"
       :open="assistantOpen" :expanded="assistantExpanded" @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded"
       :guidance="generalAssistantMode === 'library' ? 'Search the scores and metadata in your library.' : undefined"
-      @open-score="openScore" @open-agent="selectAgentThread" />
+      @open-score="openScore" @open-agent="selectAgentThread" @deleted="clearDeletedThread" />
 
     <main v-show="reader" class="reader">
       <div v-if="current && ((!melodyRoute && renderProblem) || audio.state.error)" class="notice warning" role="alert">
@@ -1339,7 +1389,7 @@ onBeforeUnmount(() => {
           @toggle="togglePlayback" @recordings="openRecordings" @rate="rate = $event" @seek="movePosition($event, true)">
           <button v-if="focus" class="icon-button" type="button" title="Exit fullscreen" aria-label="Exit fullscreen" @click="toggleFullscreen"><Minimize :size="18" /></button>
         </PlaybackControls>
-        <AssistantChat v-if="reader && current" ref="scoreAssistant" :key="scoreAssistantResource"
+        <AssistantChat v-if="reader && current && (!linkedScore || linkedScore === scoreAssistantResource)" ref="scoreAssistant" :key="scoreAssistantResource"
           :mode="scoreAssistantMode" :endpoint="scoreAssistantEndpoint" :guidance="current.title"
           :text="current.text" :revision="current.revision" :ready="ready" :busy="busy || Boolean(synthesis)"
           :dock="assistantDock" :open="assistantOpen" :expanded="assistantExpanded" :selected-thread="scoreAgentThread"
@@ -1347,7 +1397,7 @@ onBeforeUnmount(() => {
           :preview="melodyRoute ? null : current.agentPreview" :commit-suggestion="commitScoreSuggestion"
           :render-performance="(signature, thread) => generatePerformance(signature, 'published', thread)"
           @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded" @thread="handleScoreAgentState"
-          @open-agent="selectAgentThread"
+          @open-agent="selectAgentThread" @deleted="clearDeletedThread"
           :synthesis-status="synthesis?.key === current.key ? synthesis.status : undefined"
           :custom-composer="!melodyRoute && annotationChatOpen"
           @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" @open-score="openOmrScore">
@@ -1369,7 +1419,7 @@ onBeforeUnmount(() => {
     <div v-show="!agentRoute && assistantOpen" ref="assistantDock" class="assistant-dock"></div>
     </div>
 
-    <VersionHistory v-if="route === '/reader' && current" ref="versionHistory" :key="current.key"
+    <VersionHistory v-if="readerRoute && current" ref="versionHistory" :key="current.key"
       :endpoint="scoreHistoryEndpoint" :title="current.title" :restore="restoreScoreVersion"
       :restore-disabled="busy || current.dirty || Boolean(current.agentPreview)"
       empty-message="Save this score to My Library to start its version history." />
@@ -1379,7 +1429,7 @@ onBeforeUnmount(() => {
         <h2>Recordings</h2>
         <button class="icon-button" type="button" title="Close recordings" aria-label="Close recordings" @click="recordingsDialog.close()"><X :size="18" /></button>
       </div>
-      <div v-if="route === '/reader' && current" class="recording-synthesis">
+      <div v-if="readerRoute && current" class="recording-synthesis">
         <button type="button" class="secondary" :disabled="!rendered || busy || Boolean(synthesis) || Boolean(current.agentPreview)"
           @click="generatePerformance(undefined, 'v1')"><AudioLines :size="17" /> Synthesize with INSPIRE V1</button>
         <p v-if="synthesis" role="status">{{ synthesis.status }}</p>

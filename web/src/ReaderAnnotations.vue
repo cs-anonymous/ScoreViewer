@@ -1,4 +1,5 @@
 <script setup>
+import { submitOnEnter } from './agentContext.js'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Download, Pencil, Upload, X } from '@lucide/vue'
 import { ANNOTATION_TYPES as types, byScoreOrder, formatAnnotationTsv as format, parseAnnotationTsv as parse, splitAnnotationGroup } from './annotationTsv.js'
@@ -626,7 +627,7 @@ defineExpose({ pick, selectGroup, openAssistant })
           <label>Fingering <select v-model="fingeringMode"><option value="difficult_passages">Difficult passages</option><option value="full_range">Full pages</option></select></label>
           <label>Hand <select v-model="assistantHand"><option value="">Both</option><option value="left">Left</option><option value="right">Right</option></select></label>
         </div>
-        <label>Instructions <textarea v-model="instructions" maxlength="4000" rows="3" /></label>
+        <label>Instructions <textarea v-model="instructions" @keydown.enter="submitOnEnter" maxlength="4000" rows="3" /></label>
         <button v-if="customInstructions !== null" class="text-button" type="button" @click="customInstructions = null">Reset prompt</button>
       </fieldset>
       <p v-if="isDirty">Save the annotation draft before generating.</p>
