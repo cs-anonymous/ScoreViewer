@@ -26,7 +26,10 @@ from .agent_store import thread_summary
 from .agent_tools import start_mcp_job
 from . import history
 from .annotation_assistant import ProposalRequest, assistant_scope, propose
-from .annotations import AnnotationMigration, AnnotationStore, AnnotationWrite, migrate_groups, score_index, validate_groups
+from .annotations import (
+    AnnotationMigration, AnnotationStore, AnnotationWrite, chord_entries, group_chords_by_page,
+    migrate_groups, score_index, validate_groups,
+)
 from .inspire import InspireJobs, configuration as inspire_configuration, saved_alignment, saved_performances
 from .library_catalog import catalog_works, format_coverage
 from .omr import OmrJobs
@@ -464,9 +467,9 @@ async def suggest_score_annotations(key: str, proposal: AnnotationRun, request: 
         index = score_index(detail['text'])
         _, revision, groups = annotations.fetch((owner, key, detail['revision']))
         scope = assistant_scope(proposal, index, groups)
-        return Context(owner, 'score', key, score.title), index, scope, revision
+        return Context(owner, 'score', key, score.title), index, scope, revision, groups
 
-    context, index, scope, revision = await run_in_threadpool(prepare)
+    context, index, scope, revision, saved_groups = await run_in_threadpool(prepare)
     page = f'Page {proposal.start_page}' if proposal.start_page == proposal.end_page else (
         f'Pages {proposal.start_page}–{proposal.end_page}')
     question = f'{page} · Generate annotations'
@@ -479,9 +482,19 @@ async def suggest_score_annotations(key: str, proposal: AnnotationRun, request: 
             if 'progress' in result:
                 emit('progress', message=result['progress'])
                 continue
-            message = '\n'.join([f"{len(result['groups'])} groups proposed.", *result['notes'], *result['rejected']])
-            artifact = {**result, 'id': uuid4().hex, 'score_revision': proposal.score_revision,
-                        'layer_revision': revision} if result['groups'] else None
+            proposed = result['groups']
+            pages = {group['page'] for group in proposed if chord_entries(group)}
+            saved = {group['id']: group for group in saved_groups}
+            merged = group_chords_by_page([*saved_groups, *proposed], index['targets'], pages,
+                                          preferred={group['id'] for group in proposed})
+            removed = sorted(saved.keys() - {group['id'] for group in merged})
+            proposed = [group for group in merged if saved.get(group['id']) != group]
+            document = AnnotationWrite(score_revision=proposal.score_revision, kern_sha256=index['digest'],
+                                       revision=revision, groups=merged)
+            validate_groups(document.groups, index)
+            message = '\n'.join([f"{len(proposed)} groups proposed.", *result['notes'], *result['rejected']])
+            artifact = {**result, 'groups': proposed, 'remove_group_ids': removed, 'atomic': bool(removed), 'id': uuid4().hex,
+                        'score_revision': proposal.score_revision, 'layer_revision': revision} if proposed or removed else None
             return message, artifact
         raise HTTPException(502, 'MuseAgent did not complete the annotation request.')
 

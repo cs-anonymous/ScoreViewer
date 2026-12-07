@@ -26,7 +26,9 @@ TOOL_LABELS = {
     'locate_in_score': 'Locate passages in the score',
     'propose_annotations': 'Prepare annotation groups',
     'read_annotation_targets': 'Read score measures and note positions',
+    'read_annotation_groups': 'Read saved annotation groups and colors',
     'stage_annotations': 'Prepare Annotation TSV changes',
+    'stage_annotation_tsv': 'Validate and prepare edited Annotation TSV',
     'stage_form_annotations': 'Prepare form annotations',
     'stage_kern': 'Prepare Kern changes',
 }

@@ -12,6 +12,7 @@ from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import uuid4
 from xml.etree import ElementTree as ET
 
 from fastapi import HTTPException
@@ -326,6 +327,47 @@ def split_group(group, targets):
         return [{**group, 'page': page, 'items': entries}]
     return [{**group, 'id': f'{group["id"]}.{index}', 'page': page, 'items': entries}
             for index, (page, entries) in enumerate(items.items(), 1)]
+
+
+def chord_entries(group):
+    return [item for item in group['items'] if item.get('role') == 'chord'] if group['type'] == 'text' else []
+
+
+def group_chords_by_page(groups, targets, pages, *, color=None, preferred=()):
+    """Consolidate harmony on the affected pages and separate mixed text groups."""
+    by_page = defaultdict(list)
+    for group in groups:
+        if group['page'] in pages and (chords := chord_entries(group)):
+            by_page[group['page']].append((group, chords))
+
+    merged = {}
+    removed = set()
+    for page_groups in by_page.values():
+        if color is None and len(page_groups) == 1 and len(page_groups[0][1]) == len(page_groups[0][0]['items']):
+            continue
+        combined = {}
+        for group, chords in page_groups:
+            for item in chords:
+                address = item['target'], item.get('staff'), item.get('offset')
+                if group['id'] in preferred or address not in combined:
+                    combined[address] = item
+            if len(chords) != len(group['items']):
+                merged[group['id']] = {**group, 'items': [item for item in group['items'] if item.get('role') != 'chord']}
+            else:
+                removed.add(group['id'])
+        pure = [group for group, chords in page_groups if len(chords) == len(group['items'])]
+        preferred_group = next((group for group, _ in reversed(page_groups) if group['id'] in preferred), None)
+        template = pure[0] if pure else {**page_groups[0][0], 'id': uuid4().hex, 'description': 'Harmony'}
+        labels = list(dict.fromkeys(description for group, _ in page_groups if (description := group.get('description'))))
+        items = sorted(combined.values(), key=lambda item: (
+            targets[item['target']]['measure'],
+            Fraction(item.get('offset') or targets[item['target']].get('beat') or '0'),
+        ))
+        merged[template['id']] = {**template, 'items': items,
+                                   'color': color or (preferred_group or template)['color'],
+                                   'description': '\n'.join(labels)[:2000] if pure else 'Harmony'}
+        removed.discard(template['id'])
+    return [merged.pop(group['id'], group) for group in groups if group['id'] not in removed] + list(merged.values())
 
 
 def migrate_groups(groups, old, new):

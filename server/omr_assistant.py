@@ -161,7 +161,7 @@ def annotation_context(groups):
     included = []
     remaining = 32_000
     for group in groups:
-        data = json.dumps({key: group[key] for key in ('id', 'type', 'page', 'description', 'items') if key in group},
+        data = json.dumps({key: group[key] for key in ('id', 'type', 'page', 'color', 'description', 'items') if key in group},
                           ensure_ascii=False, separators=(',', ':'))
         if len(data) <= remaining:
             included.append(data)

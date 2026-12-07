@@ -28,7 +28,7 @@ class LocationTests(TestCase):
 class MuseAgentModelTests(IsolatedAsyncioTestCase):
     async def test_form_analysis_only_uses_annotation_tools_when_selected(self):
         index = score_index(KERN)
-        context = Context('owner', 'score', kern=KERN, saved_kern=KERN, revision='revision', annotation_revision=0)
+        context = Context('owner', 'score', kern=KERN, saved_kern=KERN, revision='a' * 64, annotation_revision=0)
         briefs = [
             FormMeasureText(measure=1, text='A(1-4) ①(1-4)开头'),
             FormMeasureText(measure=2, text='Coda(5-8)'),

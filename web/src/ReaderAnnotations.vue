@@ -2,7 +2,7 @@
 import { submitOnEnter } from './agentContext.js'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Download, Pencil, Upload, X } from '@lucide/vue'
-import { ANNOTATION_TYPES as types, byScoreOrder, formatAnnotationTsv as format, parseAnnotationTsv as parse, splitAnnotationGroup } from './annotationTsv.js'
+import { ANNOTATION_TYPES as types, beatNumber, byScoreOrder, formatAnnotationTsv as format, parseAnnotationTsv as parse, splitAnnotationGroup } from './annotationTsv.js'
 import { lineChanges } from './kernReview.js'
 import { READER_DEFAULTS } from './panelSettings.js'
 
@@ -97,12 +97,25 @@ const reviewProblem = ref('')
 const artifact = computed(() => props.agentState?.annotations)
 const matchingLayer = computed(() => Boolean(layer.value && artifact.value &&
   artifact.value.score_revision === layer.value.score_revision && artifact.value.layer_revision === layer.value.revision))
+const groupOrder = computed(() => matchingLayer.value && artifact.value.group_order && !excluded.value.length
+  ? artifact.value.group_order : null)
 const preview = computed(() => matchingLayer.value && !isDirty.value && !props.blocked &&
-  (proposals.value.length > 0 || removals.value.length > 0))
+  (proposals.value.length > 0 || removals.value.length > 0 || Boolean(groupOrder.value)))
 const additions = computed(() => proposals.value.filter(group => !excluded.value.includes(group.id)))
 const changedIds = computed(() => new Set([...additions.value, ...removals.value.filter(group =>
   !excluded.value.includes(group.id))].map(group => group.id)))
 const previousGroups = computed(() => groups.value.filter(group => changedIds.value.has(group.id)))
+const recolored = computed(() => {
+  const proposed = new Map(additions.value.map(group => [group.id, group.color]))
+  return new Map(previousGroups.value.filter(group => proposed.has(group.id) &&
+    group.color.toLowerCase() !== proposed.get(group.id).toLowerCase()).map(group => [group.id, group.color]))
+})
+const colorOnly = computed(() => {
+  const prior = new Map(previousGroups.value.map(group => [group.id, group]))
+  return new Set(additions.value.filter(group => recolored.value.has(group.id) &&
+    format(layer.value, [group]) === format(layer.value, [{ ...prior.get(group.id), color: group.color }]))
+    .map(group => group.id))
+})
 const proposedGroups = computed(() => {
   const pending = new Map(additions.value.map(group => [group.id, group]))
   const updated = []
@@ -113,7 +126,10 @@ const proposedGroups = computed(() => {
       pending.delete(group.id)
     }
   }
-  return [...updated, ...pending.values()]
+  const next = [...updated, ...pending.values()]
+  if (!groupOrder.value) return next
+  const byId = new Map(next.map(group => [group.id, group]))
+  return groupOrder.value.map(id => byId.get(id))
 })
 const shownGroups = computed(() => preview.value ? proposedGroups.value : groups.value)
 const filteredGroups = computed(() => shownGroups.value.filter(group => !filter.value || group.type === filter.value))
@@ -147,8 +163,9 @@ function setOverlay() {
   }
   const editing = props.open && canEdit.value && !syntax.value
   const changes = preview.value ? [
-    ...filteredGroups.value.map(group => changedIds.value.has(group.id) ? { ...group, change: 'added' } : group),
-    ...previousGroups.value.filter(group => !filter.value || group.type === filter.value)
+    ...filteredGroups.value.map(group => changedIds.value.has(group.id) ?
+      { ...group, change: recolored.value.has(group.id) ? 'recolored' : 'added' } : group),
+    ...previousGroups.value.filter(group => !colorOnly.value.has(group.id) && (!filter.value || group.type === filter.value))
       .map(group => ({ ...group, change: 'removed' })),
   ] : filteredGroups.value
   view.setAnnotations?.({
@@ -160,7 +177,7 @@ function setOverlay() {
 }
 watch([
   () => props.viewer, () => props.rendered, () => props.blocked, () => props.open, toolsOpen,
-  filteredGroups, visible, previousGroups, changedIds, preview, selection, tool, syntax, canEdit, textFont, textSize, fingeringSize],
+  filteredGroups, visible, previousGroups, changedIds, recolored, colorOnly, preview, selection, tool, syntax, canEdit, textFont, textSize, fingeringSize],
   setOverlay, { deep: true, flush: 'post' })
 
 function rememberDraft() {
@@ -310,11 +327,26 @@ function addGroup(measure = false) {
     if (!items.length || !items[0].target) throw new Error('Select a score address first.')
     if (tool.value === 'melody_trace' && items.length < 2) throw new Error('Select at least two notes for a melody.')
     const parts = splitAnnotationGroup({ ...currentTemplate(), items }, layer.value.targets)
-    const next = [...groups.value, ...parts]
+    const next = [...groups.value]
+    let selectedId = parts[0].id
+    for (const part of parts) {
+      const index = part.type === 'text' && part.items.every(item => item.role === 'chord')
+        ? next.findIndex(group => group.page === part.page && group.type === 'text' && group.items.every(item => item.role === 'chord'))
+        : -1
+      if (index < 0) next.push(part)
+      else {
+        const existing = next[index]
+        const entries = new Map(existing.items.map(item => [[item.target, item.staff, item.offset].join('|'), item]))
+        for (const item of part.items) entries.set([item.target, item.staff, item.offset].join('|'), item)
+        next[index] = { ...existing, items: [...entries.values()].sort((a, b) => byScoreOrder(layer.value.targets, a, b) ||
+          beatNumber(a.offset ?? '') - beatNumber(b.offset ?? '')) }
+        if (selectedId === part.id) selectedId = existing.id
+      }
+    }
     parse(format(layer.value, next), layer.value)
     changeGroups(next)
     selection.value = []
-    selectedGroup.value = parts[0].id
+    selectedGroup.value = selectedId
     problem.value = ''
   } catch (error) {
     problem.value = error.message
@@ -723,17 +755,20 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
       <p v-if="reviewMessage" role="status">{{ reviewMessage }}</p>
       <details v-if="preview">
         <summary>Annotation changes</summary>
+        <p v-if="groupOrder">Group order updated.</p>
         <div v-for="group in [...proposals, ...removals]" :key="group.id" class="annotation-actions">
-          <label><input type="checkbox" :checked="!excluded.includes(group.id)" @change="excluded = $event.target.checked ? excluded.filter(id => id !== group.id) : [...excluded, group.id]" />
+          <span v-if="artifact.atomic" class="annotation-swatch" :style="{background: group.color}"></span>
+          <label><input v-if="!artifact.atomic" type="checkbox" :checked="!excluded.includes(group.id)" @change="excluded = $event.target.checked ? excluded.filter(id => id !== group.id) : [...excluded, group.id]" />
             {{ removals.some(item => item.id === group.id) ? 'Remove' : groups.some(item => item.id === group.id) ? 'Replace' : 'Add' }} ·
             {{ types[group.type].label }} · Page {{ group.page }}
+            <template v-if="recolored.has(group.id)"> · <code>{{ recolored.get(group.id) }}</code> → <code>{{ group.color }}</code></template>
             <template v-if="group.type === 'text'"> · {{ group.items.map(item => item.text).join(' · ') }}</template>
           </label>
           <button class="text-button" type="button" @click="inspectProposal(group)">Inspect</button>
         </div>
       </details>
       <div class="annotation-actions">
-        <button class="primary" type="button" :disabled="!preview || !canSave || reviewing || !changedIds.size" @click="decideProposals(true)">Apply annotations</button>
+        <button class="primary" type="button" :disabled="!preview || !canSave || reviewing || (!changedIds.size && !groupOrder)" @click="decideProposals(true)">Apply annotations</button>
         <button class="secondary" type="button" :disabled="reviewing" @click="decideProposals(false)">Revert annotations</button>
       </div>
     </section>

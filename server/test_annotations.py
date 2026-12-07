@@ -8,7 +8,8 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from server.annotation_assistant import ProposalReply, ProposalRequest, assistant_scope, parse_proposals, propose
-from server.annotations import AnnotationGroup, AnnotationStore, migrate_groups, score_index, validate_groups
+from server.annotation_tsv import format_tsv, parse_tsv
+from server.annotations import AnnotationGroup, AnnotationStore, group_chords_by_page, migrate_groups, score_index, validate_groups
 
 
 KERN = """**kern	**kern
@@ -57,6 +58,35 @@ class AnnotationTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as conflict:
                 store.save(scope, self.index['digest'], 0, [])
             self.assertEqual(conflict.exception.status_code, 409)
+
+    def test_raw_tsv_round_trips_color_and_multiline_text(self):
+        revision = 'a' * 64
+        chord = {**CHORD, 'color': '#008000', 'description': 'Harmony\n"Opening"\tA', 'source': 'assistant'}
+        document = format_tsv(revision, self.index['digest'], [chord])
+        parsed, = parse_tsv(document, revision, 0, self.index)
+        self.assertEqual(parsed.color, chord['color'])
+        self.assertEqual(parsed.description, chord['description'])
+        self.assertEqual(parsed.items[0].text, 'F/A')
+        with self.assertRaises(ValueError):
+            parse_tsv(document, 'b' * 64, 0, self.index)
+
+    def test_merges_chords_by_page_and_keeps_other_annotations(self):
+        first = {**CHORD, 'source': 'assistant'}
+        second = {**first, 'id': 'second', 'items': [{**first['items'][0], 'offset': '2', 'text': 'G'}]}
+        mixed = {**first, 'id': 'mixed', 'items': [
+            {**first['items'][0], 'offset': '3', 'text': 'C'},
+            {**first['items'][0], 'offset': '0', 'role': 'text', 'text': 'Opening'},
+        ]}
+        later = {**first, 'id': 'later', 'page': 2, 'items': [
+            {**first['items'][0], 'target': self.index['measures'][1]},
+        ]}
+        merged = group_chords_by_page([first, second, mixed, later, FINGER], self.index['targets'], {1, 2}, color='#008000')
+        self.assertEqual([group['id'] for group in merged], ['c1', 'mixed', 'later', 'f1'])
+        self.assertEqual([item['text'] for item in merged[0]['items']], ['F/A', 'G', 'C'])
+        self.assertEqual([merged[i]['color'] for i in (0, 2)], ['#008000', '#008000'])
+        self.assertEqual(merged[1]['color'], mixed['color'])
+        self.assertEqual(merged[1]['items'], mixed['items'][1:])
+        self.assertEqual(merged[3], FINGER)
 
     def test_annotation_targets_and_conservative_migration(self):
         self.assertEqual(self.index['targets']['note-L11F2']['page'], 2)

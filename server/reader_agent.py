@@ -1,6 +1,7 @@
 """Tools that stage changes to the score and its personal annotation layer."""
 
 import asyncio
+import csv
 from collections import defaultdict
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -10,7 +11,11 @@ from pydantic import BaseModel, Field, PositiveInt, StringConstraints, Validatio
 from pydantic_ai import ModelRetry
 
 from .agent_model import run_agent
-from .annotations import ADDRESS, COLORS, DESCRIPTION, ID, TYPE, AnnotationGroup, AnnotationItem, score_index, split_group, validate_groups
+from .annotation_tsv import format_tsv, parse_tsv
+from .annotations import (
+    ADDRESS, COLOR, COLORS, DESCRIPTION, ID, TYPE, AnnotationGroup, AnnotationItem, AnnotationWrite,
+    chord_entries, group_chords_by_page, score_index, split_group, validate_groups,
+)
 from .omr_assistant import KernText, annotation_context
 
 
@@ -35,6 +40,13 @@ class GroupChange(BaseModel, extra='forbid'):
     type: TYPE
     items: Annotated[list[AnnotationItem], Field(min_length=1, max_length=2000)]
     description: DESCRIPTION = ''
+    color: COLOR | None = None
+
+
+class GroupMetadata(BaseModel, extra='forbid'):
+    group_id: ID
+    color: COLOR | None = None
+    description: DESCRIPTION | None = None
 
 
 async def respond_to_reader(context, source, question, history, validate, emit, *, form=False, annotate_form=False):
@@ -97,12 +109,95 @@ async def respond_to_reader(context, source, question, history, validate, emit, 
                 result['notes_truncated'] = True
         return result
 
+    async def read_annotation_groups(
+        annotation_type: TYPE | None = None,
+        role: Literal['chord', 'text'] | None = None,
+        first_page: PositiveInt | None = None,
+        last_page: PositiveInt | None = None,
+        offset: Annotated[int, Field(ge=0)] = 0,
+        include_items: bool = False,
+        as_tsv: bool = False,
+    ):
+        """Read saved annotation groups across the entire score or filter by type, page and text role. Use role=chord to find harmony groups. Without include_items, return group IDs, colors, descriptions and counts. Follow next_offset until it is null. Use as_tsv to read a page of the grouped TSV with headers."""
+        score = await annotation_index()
+        if score is None:
+            return {'error': 'Save the current score or draft in Reader before editing TSV annotations.'}
+        matching = [
+            group for group in groups.values()
+            if (annotation_type is None or group['type'] == annotation_type)
+            and (first_page is None or group['page'] >= first_page)
+            and (last_page is None or group['page'] <= last_page)
+            and (role is None or group['type'] == 'text' and any(item.get('role', 'text') == role for item in group['items']))
+        ]
+        limit = 32 if include_items or as_tsv else 150
+        batch = matching[offset:offset + limit]
+        result = {'total': len(matching), 'next_offset': offset + len(batch) if offset + len(batch) < len(matching) else None}
+        if as_tsv:
+            result['tsv'] = format_tsv(context.revision, score['digest'], batch)
+        elif include_items:
+            result['groups'] = batch
+        else:
+            result['groups'] = [
+                {key: group[key] for key in ('id', 'type', 'page', 'color', 'description', 'source')} | {
+                    'item_count': len(group['items']),
+                    'roles': sorted({item.get('role', 'text') for item in group['items']}) if group['type'] == 'text' else [],
+                } for group in batch
+            ]
+        return result
+
+    def stage_groups(checked, removals, score, *, order=None, chord_color=None, consolidate_chords=False):
+        replacements = {group.id: group.record() for group in checked}
+        updated = {**groups, **replacements}
+        for group_id in removals:
+            updated.pop(group_id)
+        scope = updated.values() if chord_color or consolidate_chords else replacements.values()
+        pages = {group['page'] for group in scope if chord_entries(group)}
+        records = list(updated.values())
+        if order is not None:
+            records = [updated[key] for key in order]
+        before_merge = set(updated) - removals
+        records = group_chords_by_page(records, score['targets'], pages, color=chord_color, preferred=replacements)
+        document = AnnotationWrite(score_revision=context.revision, kern_sha256=score['digest'],
+                                   revision=context.annotation_revision, groups=records)
+        validate_groups(document.groups, score)
+        changed = []
+        for record in records:
+            group_id = record['id']
+            previous = groups.get(group_id)
+            if previous == record:
+                continue
+            if previous is None or format_tsv(context.revision, score['digest'], [record]) != format_tsv(
+                context.revision, score['digest'], [previous],
+            ):
+                changed.append(record)
+        final_ids = [group['id'] for group in records]
+        removals = groups.keys() - set(final_ids)
+        natural_order = [key for key in groups if key not in removals] + [
+            group['id'] for group in changed if group['id'] not in groups
+        ]
+        order = final_ids if order is not None and final_ids != natural_order else None
+        if not changed and not removals and order is None:
+            artifacts.pop('annotate', None)
+            return {'staged_groups': 0, 'removed_groups': 0, 'message': 'Annotations are unchanged.'}
+        artifacts['annotate'] = {
+            'id': uuid4().hex, 'score_revision': context.revision, 'layer_revision': context.annotation_revision,
+            'groups': changed, 'remove_group_ids': sorted(removals),
+        }
+        if before_merge.intersection(removals) or order is not None:
+            artifacts['annotate']['atomic'] = True
+        if order is not None:
+            artifacts['annotate']['group_order'] = order
+        return {'staged_groups': len(changed), 'removed_groups': len(removals)}
+
     async def stage_annotations(
         measure_text: Annotated[list[MeasureText], Field(max_length=200)] | None = None,
         changes: Annotated[list[GroupChange], Field(max_length=100)] | None = None,
         remove_group_ids: Annotated[list[ID], Field(max_length=100)] | None = None,
+        metadata: Annotated[list[GroupMetadata], Field(max_length=3000)] | None = None,
+        chord_color: COLOR | None = None,
+        consolidate_chords: bool = False,
     ):
-        """Stage personal Annotation TSV changes. Use measure_text for concise section and phrase labels at measure starts. Text fields support line breaks. Use changes to add groups or replace known group IDs, and remove_group_ids to delete explicitly requested groups. Each call supplies the complete proposal."""
+        """Stage personal Annotation TSV changes. Use chord_color to recolor all harmony and combine it into one group per page. Use consolidate_chords alone to group all existing chords by page. Use metadata with group_id and color (such as #008000) or description for selected group headers. Use measure_text for measure labels, changes to add or replace groups and entries, and remove_group_ids to delete requested groups."""
         score = await annotation_index()
         if score is None:
             return {'error': 'Save the current score or draft in Reader before staging TSV annotations.'}
@@ -124,9 +219,16 @@ async def respond_to_reader(context, source, question, history, validate, emit, 
                 replaced.add(change.group_id)
             proposed.append({
                 'id': change.group_id or uuid4().hex, 'type': change.type, 'source': 'assistant',
-                'color': previous['color'] if previous else COLORS[change.type], 'description': change.description,
+                'color': change.color or (previous['color'] if previous else COLORS[change.type]),
+                'description': change.description,
                 'items': [item.model_dump(exclude_unset=True) for item in change.items],
             })
+        for edit in metadata or ():
+            previous = groups.get(edit.group_id)
+            if not previous or edit.group_id in removals or edit.group_id in replaced:
+                raise ModelRetry('Each metadata edit needs a distinct saved group ID that is not replaced or removed.')
+            replaced.add(edit.group_id)
+            proposed.append({**previous, **edit.model_dump(exclude_none=True, exclude={'group_id'})})
         try:
             checked = []
             for group in proposed:
@@ -138,16 +240,22 @@ async def respond_to_reader(context, source, question, history, validate, emit, 
                     for part in parts[1:]:
                         part['id'] = uuid4().hex
                 checked.extend(AnnotationGroup.model_validate(part) for part in parts)
-            validate_groups(checked, score)
+            return stage_groups(checked, removals, score, chord_color=chord_color, consolidate_chords=consolidate_chords)
         except (HTTPException, ValidationError, ValueError) as error:
             raise ModelRetry(str(error.detail) if isinstance(error, HTTPException) else str(error)) from error
-        if not checked and not removals:
-            return {'error': 'Provide at least one annotation change.'}
-        artifacts['annotate'] = {
-            'id': uuid4().hex, 'score_revision': context.revision, 'layer_revision': context.annotation_revision,
-            'groups': [group.record() for group in checked], 'remove_group_ids': sorted(removals),
-        }
-        return {'staged_groups': len(checked), 'removed_groups': len(removals)}
+
+    async def stage_annotation_tsv(tsv: str, replace_layer: bool = False):
+        """Stage raw grouped Annotation TSV with the three current score headers returned by read_annotation_groups. The fourth group-header column is color. Group IDs update matching groups or add new ones. Set replace_layer only when the user explicitly requests replacing the entire layer or deleting omitted groups."""
+        score = await annotation_index()
+        if score is None:
+            return {'error': 'Save the current score or draft in Reader before editing TSV annotations.'}
+        try:
+            checked = parse_tsv(tsv, context.revision, context.annotation_revision, score)
+            order = [group.id for group in checked] if replace_layer else None
+            removals = groups.keys() - set(order) if order is not None else set()
+            return stage_groups(checked, removals, score, order=order)
+        except (HTTPException, ValidationError, ValueError, csv.Error) as error:
+            raise ModelRetry(str(error.detail) if isinstance(error, HTTPException) else str(error)) from error
 
     async def stage_form_annotations(
         measure_text: Annotated[list[FormMeasureText], Field(min_length=1, max_length=3000)],
@@ -200,6 +308,13 @@ async def respond_to_reader(context, source, question, history, validate, emit, 
         'A · 8 小节 · ① or B♭ 低音. Put the section label and first phrase number together if they start at the same spot. '
         'Use line breaks within an annotation text field when requested or when a long label needs more room. '
         'Check a requested bass note against the actual music. Include only the changes the user asked for. '
+        'You can directly edit group colors and all annotation TSV contents. For color-only changes use '
+        'read_annotation_groups and the metadata argument of stage_annotations. To recolor all harmony groups '
+        'across the score, use stage_annotations with chord_color. Use role=chord with read_annotation_groups '
+        'for partial harmony selections and follow next_offset until null. '
+        'Keep all chord labels on a page in one group. To merge existing chord groups across the score, use '
+        'stage_annotations with consolidate_chords. Keep regular text, form, fingering and melody groups intact. '
+        'When the user supplies or asks to edit raw TSV, use stage_annotation_tsv. '
         'For explicit changes to the underlying notation, use stage_kern. For a request involving both, stage the '
         'Kern first if it changes musical addresses and ask the user to apply it before annotating the new version. '
         'Mention that staged changes can be previewed and applied. Only claim to have staged changes when a tool succeeds. '
@@ -208,7 +323,7 @@ async def respond_to_reader(context, source, question, history, validate, emit, 
     prompt = [f'Current Kern:\n{source}\n\nLatest request:\n{question}']
     if context.annotations:
         prompt.append(annotation_context(context.annotations))
-    tools = [read_annotation_targets, stage_annotations, stage_kern]
+    tools = [read_annotation_targets, read_annotation_groups, stage_annotations, stage_annotation_tsv, stage_kern]
     if form:
         instructions = (
             'Analyze the musical form of the supplied score and answer in the user’s language. '
