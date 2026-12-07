@@ -54,10 +54,13 @@ function tsvRows(text) {
 export function annotationTsvLines(text) {
   let group = '', column = 0, quoted = false, startOfField = true
   return text.split('\n').map(line => {
+    let header = false
     if (!quoted) {
-      const header = /^\[(\w+)\]\t([A-Za-z0-9][\w.-]*)\t/.exec(line)
-      if (header && Object.hasOwn(ANNOTATION_TYPES, header[1])) group = header[2]
-      else if (!line.trim() || line.startsWith('!')) group = ''
+      const heading = /^("?)\[(\w+)\]\1\t("?)([A-Za-z0-9][\w.-]*)\3\t/.exec(line)
+      if (heading && Object.hasOwn(ANNOTATION_TYPES, heading[2])) {
+        group = heading[4]
+        header = true
+      } else if (!line.trim() || line.startsWith('!')) group = ''
       column = 0
       startOfField = true
     }
@@ -77,7 +80,7 @@ export function annotationTsvLines(text) {
       startOfField = false
     }
     fields.push({ column, value: line.slice(start) })
-    return { group, fields }
+    return { group, header, fields }
   })
 }
 

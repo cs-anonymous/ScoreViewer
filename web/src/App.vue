@@ -7,7 +7,6 @@ import {
 import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
 import PlaybackControls from './PlaybackControls.vue'
-import ReaderAnnotations from './ReaderAnnotations.vue'
 import AccountPage from './AccountPage.vue'
 import AssistantChat from './AssistantChat.vue'
 import AgentPage from './AgentPage.vue'
@@ -31,6 +30,7 @@ const MelodyPage = defineAsyncComponent({
     h('button', { class: 'secondary', onClick: () => location.reload() }, 'Refresh page'),
   ]),
 })
+const ReaderAnnotations = defineAsyncComponent(() => import('./ReaderAnnotations.vue'))
 
 const editor = ref(null)
 const annotationEditor = ref(null)

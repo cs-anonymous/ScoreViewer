@@ -41,9 +41,10 @@ test('TSV writes defaults for optional annotation fields omitted by the server',
 test('rainbow columns and group selection follow quoted multiline fields', () => {
   const input = '[text]\tfirst\t1\t#7546A3\t""\tmanual\t""\n' +
     'note-L6F2S2\ttext\t"line 1\tstill text\n[text]\tinside quote\nline ""3"""\tabove\t""\t""\n\n' +
-    '[box]\tsecond\t2\t#138A8E\t""\tmanual\t""\nnote-L7F2'
+    '"[box]"\t"second"\t2\t"#138A8E"\t""\tmanual\t""\nnote-L7F2'
   const rows = annotationTsvLines(input)
   assert.deepEqual(rows.map(row => row.group), ['first', 'first', 'first', 'first', '', 'second', 'second'])
+  assert.deepEqual(rows.map(row => row.header), [true, false, false, false, false, true, false])
   assert.equal(rows[2].fields[0].column, 2)
   assert.equal(rows[2].fields[0].value, '[text]\tinside quote')
   assert.equal(rows[3].fields[1].column, 3)

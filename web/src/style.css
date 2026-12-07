@@ -298,7 +298,8 @@ dialog p[role=alert] { color: #853b20; }
 }
 .annotation-split:has(.tab-strip) > .annotation-panel { padding-top: 2rem; }
 .annotation-panel {
-  overflow: auto; min-height: 0; min-width: 0; padding: .75rem; border-right: 1px solid var(--line);
+  display: flex; flex-direction: column; overflow: hidden;
+  min-height: 0; min-width: 0; padding: .75rem; border-right: 1px solid var(--line);
   background: #f8fafd; font-size: .85rem;
 }
 .annotation-panel-heading, .annotation-actions {
@@ -307,7 +308,8 @@ dialog p[role=alert] { color: #853b20; }
 .annotation-panel-heading { justify-content: space-between; }
 .annotation-panel p { margin: .35rem 0; overflow-wrap: anywhere; }
 .annotation-panel [role=alert] { color: #9a3330; }
-.annotation-editor { display: grid; align-content: start; gap: .55rem; margin-top: .4rem; }
+.annotation-editor { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; gap: .55rem; margin-top: .4rem; }
+.annotation-settings { display: grid; flex: none; max-height: 65%; gap: .55rem; overflow: auto; }
 .annotation-editor .secondary, .annotation-editor .primary { padding: .35rem .55rem; min-height: 32px; font-size: .78rem; }
 .annotation-fields { display: grid; gap: .42rem; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: white; padding: .55rem .65rem; }
 .annotation-fields label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem; }
@@ -318,13 +320,13 @@ dialog p[role=alert] { color: #853b20; }
 .annotation-fields textarea { width: 100%; resize: vertical; }
 .annotation-fields input[type=number] { width: 5.2rem; }
 .annotation-fields details > label { margin-block: .3rem; }
-.annotation-tools, .annotation-group-details { border-top: 1px solid var(--line); padding-top: .48rem; min-width: 0; }
+.annotation-tools { border-top: 1px solid var(--line); padding-top: .48rem; min-width: 0; }
 .annotation-tools h3 { display: flex; align-items: center; gap: .3rem; font-size: .8rem; margin: 0 0 .35rem; }
 .annotation-controls {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center;
   gap: .23rem .6rem; margin: 0; min-width: 0; font-size: .76rem;
 }
-.annotation-tools fieldset, .annotation-group-details fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.annotation-tools fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .annotation-controls label { display: flex; align-items: center; gap: .24rem; min-height: 27px; min-width: 0; }
 .annotation-controls :is(input:not([type=checkbox]), select) {
   flex: 1 1 0; min-width: 0; max-width: 100%; min-height: 25px; padding: .13rem .25rem;
@@ -332,30 +334,25 @@ dialog p[role=alert] { color: #853b20; }
 }
 .annotation-controls input[type=color] { flex: 0 1 2.5rem; padding: 2px; }
 .annotation-wide { grid-column: 1 / -1; }
-.annotation-group-details {
-  position: sticky; bottom: 0; z-index: 1; background: #f8fafd;
-  max-height: min(15rem, 35dvh); overflow: auto;
-}
-.annotation-group-details fieldset { margin-top: .3rem; padding-bottom: .25rem; border-bottom: 1px solid var(--line); }
-.annotation-tsv-section { display: grid; gap: .35rem; }
-.annotation-tsv-section > :is(label, span) { font-weight: 650; }
-.annotation-tsv {
-  width: 100%; margin: 0; padding: .5rem; border: 0; border-radius: 6px;
-  font: .78rem/1.55 monospace; white-space: pre; overflow: auto; tab-size: 5; color: #23334a;
-}
-.annotation-tsv-editor, .annotation-diff {
-  min-height: 12rem; height: 45dvh; resize: vertical; overflow: hidden;
+.annotation-tsv-section { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; gap: .3rem; }
+.annotation-tsv-section h3 { margin: 0; font-size: .8rem; }
+.annotation-tsv-editor {
+  flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden;
   border: 1px solid var(--line); border-radius: 7px; background: white;
 }
-.annotation-tsv-editor { position: relative; }
-.annotation-tsv-editor:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
-.annotation-tsv-colors, .annotation-tsv-input { position: absolute; inset: 0; height: 100%; scrollbar-width: thin; }
-.annotation-tsv-colors { pointer-events: none; background: white; }
-.annotation-tsv-input { color: transparent; caret-color: #202f45; background: transparent; resize: none; outline: 0; }
-.annotation-tsv-input::selection { background: #5894de55; }
-.annotation-diff { overflow: auto; }
-.annotation-tsv-line { display: block; width: max-content; min-width: 100%; }
-.annotation-tsv-line[data-selected=true] { box-shadow: inset 2px 0 #7395c5; background: #eef5ff; }
+.annotation-tsv-editor .cm-editor { height: 100%; font-size: .78rem; color: #23334a; }
+.annotation-tsv-editor .cm-editor.cm-focused { outline: 1px solid var(--accent); outline-offset: -1px; }
+.annotation-tsv-editor .cm-scroller { overscroll-behavior: contain; scrollbar-width: thin; }
+.annotation-tsv-editor .cm-content { line-height: 1.55; }
+.annotation-tsv-editor .cm-gutters { background: #f6f8fc; color: #5c6b7e; border-color: var(--line); }
+.annotation-tsv-editor .annotation-tsv-line[data-selected=true] { box-shadow: inset 2px 0 #7395c5; background: #eef5ff; }
+.annotation-tsv-color {
+  display: inline-block; box-sizing: border-box; width: 1em; height: 1em; vertical-align: -.12em;
+  margin-inline-end: .28em; padding: 0; border: 0; background: transparent; cursor: pointer;
+}
+.annotation-tsv-color:disabled { opacity: 1; cursor: default; }
+.annotation-tsv-color::-webkit-color-swatch-wrapper { padding: 0; }
+.annotation-tsv-color::-webkit-color-swatch, .annotation-tsv-color::-moz-color-swatch { border: 1px solid #7b8492; border-radius: 2px; }
 .tsv-column-0 { color: #2356a0; }
 .tsv-column-1 { color: #975019; }
 .tsv-column-2 { color: #197455; }
@@ -363,12 +360,8 @@ dialog p[role=alert] { color: #853b20; }
 .tsv-column-4 { color: #9c4160; }
 .tsv-column-5 { color: #286c81; }
 .tsv-column-6 { color: #71541c; }
-@media (forced-colors: active) {
-  .annotation-tsv-colors { visibility: hidden; }
-  .annotation-tsv-input { color: CanvasText; caret-color: CanvasText; }
-}
-.annotation-diff [data-change="add"] { background: #def3e4; }
-.annotation-diff [data-change="remove"] { background: #fbe2e0; text-decoration: line-through; }
+.annotation-tsv-editor .annotation-tsv-line[data-change="add"] { background: #def3e4; }
+.annotation-tsv-editor .annotation-tsv-line[data-change="remove"] { background: #fbe2e0; text-decoration: line-through; }
 .annotation-review { display: grid; gap: .35rem; padding: .5rem .65rem; border-top: 1px solid var(--line); font-size: .82rem; }
 .annotation-review details { max-height: 8rem; overflow: auto; }
 .annotation-review summary { cursor: pointer; }
@@ -384,11 +377,11 @@ dialog p[role=alert] { color: #853b20; }
 .annotation-page-range input[type=number] { width: 3.4rem; }
 @media (max-width: 720px) {
   .annotation-split {
-    --annotation-pane-height: max(145px, 37%);
+    --annotation-pane-height: 54%;
     grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, var(--annotation-pane-height)) minmax(0, 1fr);
   }
   .annotation-panel { border-right: 0; }
-  .annotation-tsv-editor, .annotation-diff { min-height: 9rem; height: 22dvh; }
+  .annotation-settings { max-height: 55%; }
 }
 
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; position: relative; }
