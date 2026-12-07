@@ -23,6 +23,7 @@ from .omr_assistant import (
     AssistantMessage, AssistantRequest, CatalogQuery, ChatText, KernText,
     annotation_context, catalog_results, locate_in_score, propose_kern, vision_image,
 )
+from .reader_agent import respond_to_reader
 
 
 LOG = logging.getLogger(__name__)
@@ -73,6 +74,9 @@ class Context:
     read_only: bool = False
     catalog: Callable[[], list[dict]] | None = None
     annotations: list[dict] | None = None
+    annotation_revision: int | None = None
+    saved_kern: str | None = None
+    saved_annotations: list[dict] | None = None
     inspire_available: bool = False
 
     @property
@@ -292,6 +296,8 @@ class OmrChat:
             reply = await locate_in_score(source, question, history, emit)
             links = source_links(reply.locations, source)
             return append_links(reply.message, links), None
+        if context.scope == 'score' and not context.read_only:
+            return await respond_to_reader(context, source, question, history, self.validate, emit)
 
         instructions = (
             'You are NotaDance’s score assistant. Answer the latest question directly in the user’s language. '

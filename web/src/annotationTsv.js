@@ -13,6 +13,7 @@ const positiveInteger = /^[1-9]\d*$/
 const fractionPattern = /^\d{1,8}(?:\/[1-9]\d{0,7})?$/
 const datePattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/
 const fixedHeaders = ['!annotations', '!score_revision', '!kern_sha256']
+const itemDefaults = { role: 'text', placement: 'above', circle: false }
 
 export function beatNumber(value = '') {
   const [numerator, denominator = 1] = String(value).split('/').map(Number)
@@ -150,7 +151,7 @@ export function formatAnnotationTsv(layer, groups) {
     const fields = ANNOTATION_TYPES[group.type].fields
     return [
       row([`[${group.type}]`, group.id, group.page, group.color, group.updated_at, group.source, group.description]),
-      ...group.items.map(item => row(fields.map(name => item[name]))),
+      ...group.items.map(item => row(fields.map(name => item[name] ?? itemDefaults[name]))),
     ].join('\n')
   })
   return [header.map(row).join('\n'), ...blocks].join('\n\n') + '\n'

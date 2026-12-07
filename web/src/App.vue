@@ -36,6 +36,7 @@ const editor = ref(null)
 const annotationEditor = ref(null)
 const annotationsOpen = ref(false)
 const annotationComposer = ref(null)
+const annotationReview = ref(null)
 const annotationChatOpen = ref(false)
 const assistantDock = ref(null)
 const scoreAssistant = ref(null)
@@ -1366,7 +1367,7 @@ onBeforeUnmount(() => {
 
         <ReaderAnnotations v-if="current && !melodyRoute" :key="current.key" ref="annotationEditor"
           :score="current" :viewer="ready ? bridge() : null" :rendered="rendered" :current-page="page"
-          :open="annotationsPane" :composer="annotationComposer"
+          :open="annotationsPane" :composer="annotationComposer" :review="annotationReview"
           :blocked="current.dirty || Boolean(current.agentPreview)" :agent-state="scoreAgentState"
           @agent-run="trackAnnotationRun" @agent-refresh="scoreAssistant?.readState()"
           @agent-stop="scoreAssistant?.stop()" @inspect-group="openAnnotations" />
@@ -1415,6 +1416,9 @@ onBeforeUnmount(() => {
           @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" @open-score="openOmrScore">
           <template v-if="!melodyRoute" #actions>
             <button type="button" class="text-button" :disabled="busy || !rendered || Boolean(current.agentPreview)" @click="openAnnotationChat">Annotate</button>
+          </template>
+          <template v-if="!melodyRoute" #review-actions>
+            <div ref="annotationReview"></div>
           </template>
           <template v-if="!melodyRoute" #composer>
             <div class="annotation-composer-bar">

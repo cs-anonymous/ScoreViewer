@@ -318,6 +318,11 @@ dialog p[role=alert] { color: #853b20; }
   width: 100%; min-height: 14rem; height: 53dvh; resize: vertical; padding: .55rem; border: 1px solid var(--line);
   border-radius: 7px; font: .78rem/1.55 monospace; white-space: pre; overflow: auto; tab-size: 5; color: #23334a;
 }
+.annotation-diff [data-change="add"] { background: #def3e4; color: #17613a; }
+.annotation-diff [data-change="remove"] { background: #fbe2e0; color: #922b27; text-decoration: line-through; }
+.annotation-review { display: grid; gap: .35rem; padding: .5rem .65rem; border-top: 1px solid var(--line); font-size: .82rem; }
+.annotation-review details { max-height: 8rem; overflow: auto; }
+.annotation-review summary { cursor: pointer; }
 .annotation-groups { list-style: none; margin: 0; padding: 0; }
 .annotation-swatch { flex: 0 0 10px; height: 10px; border-radius: 50%; }
 .annotation-display { justify-content: space-between; }

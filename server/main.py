@@ -499,21 +499,29 @@ def reader_chat_context(key, request, kern=None, *, include_text=False, local_ti
                        inspire_available=bool(inspire_configuration()))
     score = find_score(key, owner)
     groups = None
+    layer_revision = None
+    saved_kern = None
+    saved_groups = None
     revision = None
     if include_text:
         detail = score.detail()
         revision = detail['revision']
+        saved_kern = detail['text']
         if kern is None:
             kern = detail['text']
-        digest, _, saved_groups = annotations.fetch((owner, key, revision))
-        if saved_groups:
+        digest, saved_revision, saved_groups = annotations.fetch((owner, key, revision))
+        layer_revision = saved_revision
+        if kern == detail['text']:
+            groups = saved_groups
+        elif digest:
             source = kern.removeprefix('\ufeff').replace('\r\n', '\n').replace('\r', '\n')
             if not source.endswith('\n'):
                 source += '\n'
-            if kern == detail['text'] or hashlib.sha256(source.encode()).hexdigest() == digest:
+            if hashlib.sha256(source.encode()).hexdigest() == digest:
                 groups = saved_groups
     return Context(owner, 'score', key, score.title, kern=kern, revision=revision, read_only=read_only,
-                   inspire_available=bool(inspire_configuration()), annotations=groups)
+                   inspire_available=bool(inspire_configuration()), annotations=groups, annotation_revision=layer_revision,
+                   saved_kern=saved_kern, saved_annotations=saved_groups)
 
 
 @app.get('/api/scores/{key}/chat')

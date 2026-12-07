@@ -26,3 +26,14 @@ test('the TSV rejects a cross-page group and addresses from another score', () =
   assert.equal(parseAnnotationTsv(document, layer, false).length, 1)
   assert.throws(() => parseAnnotationTsv(document, { ...layer, score_revision: '3'.repeat(64) }), /score version/)
 })
+
+test('TSV writes defaults for optional annotation fields omitted by the server', () => {
+  const target = 'note-L6F2S2'
+  const document = formatAnnotationTsv(layer, [
+    { ...group, id: 'text', page: 1, type: 'text', items: [{ target, text: 'B♭ 低音' }] },
+    { ...group, id: 'warning', page: 1, type: 'warning', items: [{ target, accidental: '♭' }] },
+  ])
+  const [text, warning] = parseAnnotationTsv(document, layer)
+  assert.deepEqual(text.items[0], { target, role: 'text', text: 'B♭ 低音', placement: 'above', staff: null, offset: null })
+  assert.deepEqual(warning.items[0], { target, circle: false, accidental: '♭' })
+})

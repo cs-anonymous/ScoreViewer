@@ -90,9 +90,9 @@ function drawReaderAnnotationPage(item) {
   for (const group of groups) {
     const marks = group.items.map(entry => ({ entry, point: annotationPoint(entry, drawing, inverse) })).filter(mark => mark.point);
     if (!marks.length) continue;
-    const layer = annotationElement(overlay, "g", {
-      "data-group": group.id, color: group.color, class: group.preview ? "reader-annotation-preview" : "reader-annotation-group",
-    });
+    const color = group.change === "added" ? "#197443" : group.change === "removed" ? "#aa302c" : group.color;
+    const layer = annotationElement(overlay, "g", { "data-group": group.id, color, class: "reader-annotation-group" });
+    if (group.change) layer.setAttribute("data-change", group.change);
     if (group.description) annotationElement(layer, "title", {}, group.description);
     if (group.type === "box" || group.type === "melody_trace") {
       const systems = new Map();
@@ -133,6 +133,7 @@ function drawReaderAnnotationPage(item) {
         y: warning ? point.cy + 55 : below ? point.y + point.h + 235 + offset * 230 : point.y - 120 - offset * 230,
         fill: "currentColor", "font-family": "system-ui, sans-serif", "font-size": group.type === "text" ? 190 : 175,
         "text-anchor": "middle", "font-weight": 650, "xml:space": "preserve",
+        "text-decoration": group.change === "removed" ? "line-through" : "none",
       }, value);
     }
   }

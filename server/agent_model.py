@@ -22,6 +22,9 @@ TOOL_LABELS = {
     'propose_kern': 'Prepare Kern changes',
     'locate_in_score': 'Locate passages in the score',
     'propose_annotations': 'Prepare annotation groups',
+    'read_annotation_targets': 'Read score measures and note positions',
+    'stage_annotations': 'Prepare Annotation TSV changes',
+    'stage_kern': 'Prepare Kern changes',
 }
 
 

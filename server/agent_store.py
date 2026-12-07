@@ -86,6 +86,9 @@ class AgentStore:
         if not db.execute("SELECT 1 FROM agent_migrations WHERE name='chatkit'").fetchone():
             self.import_chatkit(db)
             db.execute("INSERT INTO agent_migrations VALUES ('chatkit')")
+        if not db.execute("SELECT 1 FROM agent_migrations WHERE name='proposal-kinds'").fetchone():
+            db.execute("UPDATE agent_runs SET artifact=json_object(operation, json(artifact)) WHERE artifact IS NOT NULL")
+            db.execute("INSERT INTO agent_migrations VALUES ('proposal-kinds')")
 
     def import_chatkit(self, db):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='omr_chat_threads'").fetchone():
@@ -192,10 +195,12 @@ class AgentStore:
             run = db.execute("""
                 SELECT id, operation, page, state, error FROM agent_runs WHERE thread=? ORDER BY rowid DESC LIMIT 1
             """, (thread_id,)).fetchone()
-            artifacts = {row['operation']: json.loads(row['artifact']) for row in db.execute("""
-                SELECT operation, artifact FROM agent_runs
+            artifacts = {}
+            for row in db.execute("""
+                SELECT artifact FROM agent_runs
                 WHERE thread=? AND page=? AND artifact IS NOT NULL ORDER BY rowid
-            """, (thread_id, page))}
+            """, (thread_id, page)):
+                artifacts.update(json.loads(row['artifact']))
         return {**thread, 'messages': messages, 'run': dict(run) if run else None,
                 'suggestion': artifacts.get('edit'), 'annotations': artifacts.get('annotate')}
 
@@ -231,6 +236,11 @@ class AgentStore:
             self.complete(db, run, thread, message, artifact, error)
 
     def complete(self, db, run, thread, message=None, artifact=None, error=None):
+        if artifact and 'id' in artifact:
+            operation = db.execute('SELECT operation FROM agent_runs WHERE id=?', (run,)).fetchone()
+            if operation is None:
+                return
+            artifact = {operation['operation']: artifact}
         changed = db.execute("""
             UPDATE agent_runs SET state=?, error=?, artifact=? WHERE id=? AND thread=? AND state='running'
         """, ('failed' if error else 'completed', error, json.dumps(artifact) if artifact else None, run, thread))
@@ -241,10 +251,12 @@ class AgentStore:
         if error:
             self.append_event(db, run, 'error', message=error)
         if artifact:
-            db.execute("""
-                UPDATE agent_runs SET artifact=NULL WHERE thread=? AND id<>? AND artifact IS NOT NULL
-                AND (operation,page) = (SELECT operation,page FROM agent_runs WHERE id=?)
-            """, (thread, run, run))
+            for kind in artifact:
+                db.execute("""
+                    UPDATE agent_runs SET artifact=NULLIF(json_remove(artifact, ?), '{}')
+                    WHERE thread=? AND id<>? AND artifact IS NOT NULL
+                    AND page = (SELECT page FROM agent_runs WHERE id=?)
+                """, (f'$.{kind}', thread, run, run))
             self.append_event(db, run, 'artifact')
         self.append_event(db, run, 'done')
 
@@ -266,6 +278,6 @@ class AgentStore:
             db.execute('BEGIN IMMEDIATE')
             self.thread(db, owner, thread)
             db.execute("""
-                UPDATE agent_runs SET artifact=NULL WHERE thread=? AND page=? AND operation=?
-                AND json_extract(artifact, '$.id')=?
-            """, (thread, page, operation, suggestion_id))
+                UPDATE agent_runs SET artifact=NULLIF(json_remove(artifact, ?), '{}')
+                WHERE thread=? AND page=? AND json_extract(artifact, ?)=?
+            """, (f'$.{operation}', thread, page, f'$.{operation}.id', suggestion_id))

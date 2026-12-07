@@ -58,6 +58,34 @@ class AgentStoreTests(TestCase):
             self.store.events('bob', 'running', first)
         self.assertEqual(error.exception.status_code, 404)
 
+    def test_migrates_and_clears_proposals_by_kind(self):
+        self.jobs.prepare_database()
+        with self.jobs.database() as db:
+            thread = self.store.create(db, 'alice', 'score', 'piece', 'Piece')['id']
+        self.store.start('old-edit', thread, 'edit', 0, 'Edit the score')
+        with self.jobs.database() as db:
+            db.execute("DELETE FROM agent_migrations WHERE name='proposal-kinds'")
+            db.execute("UPDATE agent_runs SET state='completed', artifact=? WHERE id='old-edit'",
+                       (json.dumps({'id': 'old-kern'}),))
+        self.jobs.prepare_database()
+        self.jobs.prepare_database()
+
+        def state():
+            return self.store.state('alice', thread, 'score', 'piece', 0)
+
+        self.assertEqual(state()['suggestion']['id'], 'old-kern')
+        self.store.start('combined', thread, 'ask', 0, 'Edit and annotate the score')
+        self.store.finish('combined', thread, 'Staged', {
+            'edit': {'id': 'new-kern'}, 'annotate': {'id': 'annotations'},
+        })
+        self.assertEqual(state()['suggestion']['id'], 'new-kern')
+        self.assertEqual(state()['annotations']['id'], 'annotations')
+        self.store.clear('alice', thread, 0, 'annotations', 'annotate')
+        self.assertEqual(state()['suggestion']['id'], 'new-kern')
+        self.assertIsNone(state()['annotations'])
+        self.store.clear('alice', thread, 0, 'new-kern', 'edit')
+        self.assertIsNone(state()['suggestion'])
+
     def test_conversation_titles_and_owner_scoped_deletion(self):
         self.jobs.prepare_database()
         with self.jobs.database() as db:

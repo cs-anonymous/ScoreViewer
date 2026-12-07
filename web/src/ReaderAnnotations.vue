@@ -3,10 +3,11 @@ import { submitOnEnter } from './agentContext.js'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Download, Pencil, Upload, X } from '@lucide/vue'
 import { ANNOTATION_TYPES as types, byScoreOrder, formatAnnotationTsv as format, parseAnnotationTsv as parse, splitAnnotationGroup } from './annotationTsv.js'
+import { lineChanges } from './kernReview.js'
 
 const props = defineProps({
   score: Object, viewer: Object, rendered: Boolean, blocked: Boolean,
-  open: Boolean, currentPage: Number, composer: Object, agentState: Object,
+  open: Boolean, currentPage: Number, composer: Object, review: Object, agentState: Object,
 })
 const emit = defineEmits(['inspect-group', 'agent-run', 'agent-refresh', 'agent-stop'])
 const layer = shallowRef(null)
@@ -58,8 +59,9 @@ const progress = computed(() => submitting.value || (agentRun.value?.operation =
 const proposing = computed(() => agentRun.value?.state === 'running')
 const proposals = ref([])
 const excluded = ref([])
+const removals = ref([])
 const draftRevision = ref(0)
-const proposalRevision = ref(null)
+const reviewing = ref(false)
 const file = ref(null)
 const imported = ref(null)
 const useImported = ref([])
@@ -67,17 +69,56 @@ let loadRequest
 let assistantRequest
 
 const endpoint = computed(() => props.score?.id && '/api/scores/' + encodeURIComponent(props.score.id) + '/annotations')
-const canEdit = computed(() => Boolean(layer.value?.score_revision === props.score?.revision && props.rendered && !props.blocked && !saving.value))
+const canSave = computed(() => Boolean(layer.value && layer.value.score_revision === props.score?.revision && props.rendered && !props.blocked && !saving.value))
+const canEdit = computed(() => canSave.value && !preview.value)
 const isDirty = computed(() => Boolean(layer.value && raw.value !== format(layer.value, layer.value.groups)))
-const activeGroup = computed(() => [...groups.value, ...proposals.value].find(group => group.id === selectedGroup.value))
+const activeGroup = computed(() => shownGroups.value.find(group => group.id === selectedGroup.value))
 const measures = computed(() => layer.value?.measures ?? [])
 const pageCount = computed(() => layer.value?.page_count || 0)
-const filteredGroups = computed(() => filter.value ? groups.value.filter(group => group.type === filter.value) : groups.value)
 const validPages = computed(() => Number.isInteger(pageFrom.value) && Number.isInteger(pageThrough.value) &&
   pageFrom.value >= 1 && pageFrom.value <= pageThrough.value && pageThrough.value <= pageCount.value)
 const selectedNotes = computed(() => selection.value.filter(id => layer.value?.targets[id]?.kind === 'note'))
 const canSend = computed(() => Boolean(props.agentState?.id && props.agentState.available) && !proposing.value && canEdit.value && !syntax.value && !isDirty.value && tasks.value.length && validPages.value)
 const assistantProblem = ref('')
+const reviewProblem = ref('')
+const artifact = computed(() => props.agentState?.annotations)
+const matchingLayer = computed(() => Boolean(layer.value && artifact.value &&
+  artifact.value.score_revision === layer.value.score_revision && artifact.value.layer_revision === layer.value.revision))
+const preview = computed(() => matchingLayer.value && !isDirty.value && !props.blocked &&
+  (proposals.value.length > 0 || removals.value.length > 0))
+const additions = computed(() => proposals.value.filter(group => !excluded.value.includes(group.id)))
+const changedIds = computed(() => new Set([...additions.value, ...removals.value.filter(group =>
+  !excluded.value.includes(group.id))].map(group => group.id)))
+const previousGroups = computed(() => groups.value.filter(group => changedIds.value.has(group.id)))
+const proposedGroups = computed(() => {
+  const pending = new Map(additions.value.map(group => [group.id, group]))
+  const updated = []
+  for (const group of groups.value) {
+    if (!changedIds.value.has(group.id)) updated.push(group)
+    else if (pending.has(group.id)) {
+      updated.push(pending.get(group.id))
+      pending.delete(group.id)
+    }
+  }
+  return [...updated, ...pending.values()]
+})
+const shownGroups = computed(() => preview.value ? proposedGroups.value : groups.value)
+const filteredGroups = computed(() => shownGroups.value.filter(group => !filter.value || group.type === filter.value))
+const tsvDiff = computed(() => preview.value ? lineChanges(raw.value, format(layer.value, proposedGroups.value)) : [])
+const reviewMessage = computed(() => {
+  if (reviewProblem.value) return reviewProblem.value
+  if (layer.value && !matchingLayer.value) return 'The saved score or annotations changed. Send a new request for this version.'
+  if (props.blocked) return 'Finish reviewing the Kern changes or save your Kern draft to see the annotation changes.'
+  if (isDirty.value) return 'Save or discard your annotation draft to see the suggested changes.'
+  return ''
+})
+
+watch(preview, enabled => {
+  if (!enabled) return
+  visible.value = true
+  filter.value = ''
+  emit('inspect-group')
+})
 
 function setOverlay() {
   const view = props.viewer
@@ -87,16 +128,19 @@ function setOverlay() {
     return
   }
   const editing = props.open && canEdit.value && !syntax.value
-  const suggested = proposals.value.filter(group => !excluded.value.includes(group.id) &&
-    (!filter.value || group.type === filter.value)).map(group => ({ ...group, preview: true }))
+  const changes = preview.value ? [
+    ...filteredGroups.value.map(group => changedIds.value.has(group.id) ? { ...group, change: 'added' } : group),
+    ...previousGroups.value.filter(group => !filter.value || group.type === filter.value)
+      .map(group => ({ ...group, change: 'removed' })),
+  ] : filteredGroups.value
   view.setAnnotations?.({
-    groups: visible.value ? [...filteredGroups.value, ...suggested] : [],
+    groups: visible.value ? changes : [],
     selected: editing && toolsOpen.value ? selection.value.map(id => ({ id })) : [],
     targets: layer.value.targets, tool: toolsOpen.value ? tool.value : null, editing,
   })
 }
 watch([() => props.viewer, () => props.rendered, () => props.blocked, () => props.open, toolsOpen,
-  filteredGroups, visible, proposals, excluded, selection, tool, syntax, canEdit], setOverlay, { deep: true, flush: 'post' })
+  filteredGroups, visible, previousGroups, changedIds, preview, selection, tool, syntax, canEdit], setOverlay, { deep: true, flush: 'post' })
 
 function rememberDraft() {
   const score = props.score
@@ -129,6 +173,7 @@ async function load([id, revision], prior) {
   groups.value = []
   selection.value = []
   proposals.value = []
+  removals.value = []
   excluded.value = []
   selectedGroup.value = ''
   imported.value = null
@@ -296,8 +341,8 @@ function locate(group) {
   void props.viewer?.locateAnnotation?.(group.items[0].target)?.catch(error => { problem.value = error.message })
 }
 
-async function save(batch = groups.value) {
-  if (!canEdit.value || syntax.value) return false
+async function save(batch = groups.value, acceptPreview = false) {
+  if (!(acceptPreview ? canSave.value : canEdit.value) || syntax.value) return false
   saving.value = true
   problem.value = ''
   const url = endpoint.value, score = props.score, base = layer.value
@@ -370,21 +415,17 @@ async function openAssistant() {
   }
 }
 
-watch([() => props.agentState?.annotations?.id, () => props.agentState?.id, layer], () => {
-  const artifact = props.agentState?.annotations
+watch([() => artifact.value?.id, layer], () => {
   proposals.value = []
+  removals.value = []
   excluded.value = []
-  if (!artifact || !layer.value) return
-  if (artifact.score_revision !== layer.value.score_revision || artifact.layer_revision !== layer.value.revision) {
-    assistantProblem.value = 'The score or annotations changed after generation. Generate suggestions for this version.'
-    return
-  }
-  proposalRevision.value = artifact.layer_revision
-  assistantProblem.value = ''
+  reviewProblem.value = ''
+  if (!matchingLayer.value) return
   try {
-    proposals.value = parse(format(layer.value, artifact.groups), layer.value)
+    proposals.value = parse(format(layer.value, artifact.value.groups), layer.value)
+    removals.value = layer.value.groups.filter(group => artifact.value.remove_group_ids?.includes(group.id))
   } catch (error) {
-    assistantProblem.value = error.message
+    reviewProblem.value = error.message
   }
 }, { immediate: true })
 
@@ -410,33 +451,30 @@ async function suggest() {
   }
 }
 
-async function dismissProposals() {
-  const artifact = props.agentState?.annotations
-  if (!artifact) return
+async function decideProposals(apply) {
+  if (!artifact.value || reviewing.value || !endpoint.value || (apply && !preview.value)) return
+  const { id } = artifact.value
+  const thread = props.agentState.id
+  const url = endpoint.value.replace(/\/annotations$/, '/chat/suggestion')
+  reviewing.value = true
+  reviewProblem.value = ''
   try {
-    const url = endpoint.value.replace(/\/annotations$/, '/chat/suggestion')
-    await api(url, body('POST', { thread: props.agentState.id, id: artifact.id, operation: 'annotate' }))
-    proposals.value = []
-    excluded.value = []
-    assistantProblem.value = ''
-    emit('agent-refresh')
+    if (apply && !await save(proposedGroups.value, true)) {
+      if (artifact.value?.id === id) reviewProblem.value = problem.value
+      return
+    }
+    await api(url, body('POST', { thread, id, operation: 'annotate' }))
+    if (artifact.value?.id === id) {
+      proposals.value = []
+      removals.value = []
+      excluded.value = []
+      emit('agent-refresh')
+    }
   } catch (error) {
-    assistantProblem.value = error.message
+    if (artifact.value?.id === id) reviewProblem.value = error.message
+  } finally {
+    reviewing.value = false
   }
-}
-
-async function applyProposals() {
-  if (layer.value?.revision !== proposalRevision.value || isDirty.value) {
-    assistantProblem.value = 'The saved annotations changed. Save or discard the draft, then regenerate suggestions.'
-    return
-  }
-  const entries = proposals.value.filter(group => !excluded.value.includes(group.id))
-  if (!entries.length) return
-  if (!await save([...groups.value, ...entries])) {
-    assistantProblem.value = problem.value
-    return
-  }
-  await dismissProposals()
 }
 
 function editTsvKey(event) {
@@ -542,7 +580,13 @@ defineExpose({ pick, selectGroup, openAssistant })
         </fieldset>
       </details>
 
-      <label class="annotation-tsv-section">
+      <div v-if="preview" class="annotation-tsv-section">
+        <span>TSV changes</span>
+        <pre class="annotation-tsv annotation-diff" aria-label="Annotation TSV changes" tabindex="0"><template
+          v-for="(change, index) in tsvDiff" :key="index"><span
+            :data-change="change.added ? 'add' : change.removed ? 'remove' : undefined">{{ change.value }}</span></template></pre>
+      </div>
+      <label v-else class="annotation-tsv-section">
         <span>TSV editor</span>
         <textarea class="annotation-tsv" spellcheck="false" aria-label="Annotation TSV" :value="raw" :readonly="!canEdit"
           @input="updateTsv($event.target.value)" @keydown="editTsvKey" />
@@ -636,18 +680,26 @@ defineExpose({ pick, selectGroup, openAssistant })
         <button class="primary" type="submit" :disabled="!canSend || Boolean(progress)">Send</button>
         <button v-if="progress" class="secondary" type="button" @click="emit('agent-stop')">Cancel</button>
       </div>
-      <section v-if="proposals.length" class="annotation-fields" aria-label="Suggested annotations">
-        <strong>Suggested groups</strong>
-        <div v-for="group in proposals" :key="group.id" class="annotation-actions">
+    </form>
+  </Teleport>
+  <Teleport v-if="review && artifact" :to="review">
+    <section class="annotation-review" aria-label="Annotation changes">
+      <p v-if="reviewMessage" role="status">{{ reviewMessage }}</p>
+      <details v-if="preview">
+        <summary>Annotation changes</summary>
+        <div v-for="group in [...proposals, ...removals]" :key="group.id" class="annotation-actions">
           <label><input type="checkbox" :checked="!excluded.includes(group.id)" @change="excluded = $event.target.checked ? excluded.filter(id => id !== group.id) : [...excluded, group.id]" />
-            {{ types[group.type].label }} · Page {{ group.page }}</label>
+            {{ removals.some(item => item.id === group.id) ? 'Remove' : groups.some(item => item.id === group.id) ? 'Replace' : 'Add' }} ·
+            {{ types[group.type].label }} · Page {{ group.page }}
+            <template v-if="group.type === 'text'"> · {{ group.items.map(item => item.text).join(' · ') }}</template>
+          </label>
           <button class="text-button" type="button" @click="inspectProposal(group)">Inspect</button>
         </div>
-        <div class="annotation-actions">
-          <button class="primary" type="button" :disabled="!canEdit || Boolean(syntax) || excluded.length === proposals.length" @click="applyProposals">Apply annotations</button>
-          <button class="secondary" type="button" @click="dismissProposals">Discard suggestions</button>
-        </div>
-      </section>
-    </form>
+      </details>
+      <div class="annotation-actions">
+        <button class="primary" type="button" :disabled="!preview || !canSave || reviewing || !changedIds.size" @click="decideProposals(true)">Apply annotations</button>
+        <button class="secondary" type="button" :disabled="reviewing" @click="decideProposals(false)">Revert annotations</button>
+      </div>
+    </section>
   </Teleport>
 </template>

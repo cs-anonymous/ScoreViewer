@@ -414,6 +414,7 @@ onBeforeUnmount(() => {
           Dismiss outdated suggestion
         </button>
       </div>
+      <slot name="review-actions" />
       <p v-if="problem" role="alert" class="agent-chat-error">{{ problem }}</p>
       <div v-show="customComposer" class="agent-chat-composer"><slot name="composer" /></div>
       <form v-if="!customComposer && state?.context_available !== false" class="agent-chat-form"
