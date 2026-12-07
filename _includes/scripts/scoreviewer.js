@@ -261,6 +261,11 @@ function connectScoreViewer() {
         document.body.classList.toggle("scoreviewer-source-only", sourceOnly);
       }
       if (scoreViewportSourceSync && Number.isFinite(readerSplit)) {
+        if (!document.body.classList.contains("scoreviewer-managed-reader")) {
+          // Use the Reader stylesheet instead of the embedded editor's initial inline font settings.
+          EDITOR.container.style.removeProperty("font-size");
+          EDITOR.container.style.removeProperty("font-family");
+        }
         document.body.classList.add("scoreviewer-managed-reader");
         document.body.classList.toggle("scoreviewer-reader-stacked", Boolean(readerStacked));
         document.body.style.setProperty("--reader-split-size", readerSplit + "%");

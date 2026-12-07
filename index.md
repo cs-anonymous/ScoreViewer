@@ -6,6 +6,7 @@ splash: artfugue-001.krn
 
 <style>
 	{% include_relative styles-local.css %}
+	{% include_relative styles/reader-editors.css %}
 </style>
 
 

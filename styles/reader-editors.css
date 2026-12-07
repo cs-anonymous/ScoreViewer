@@ -1,0 +1,30 @@
+.annotation-tsv-editor .cm-editor,
+.scoreviewer-managed-reader #input {
+  --reader-editor-background: #fff;
+  --reader-editor-gutter: #f6f8fc;
+  --reader-editor-gutter-text: #5c6b7e;
+  --reader-editor-gutter-border: #dce3ed;
+  --reader-editor-line-height: 1.55;
+  background: var(--reader-editor-background);
+  color: #23334a;
+  font-size: .78rem;
+  line-height: var(--reader-editor-line-height);
+}
+
+.annotation-tsv-editor .cm-content { line-height: var(--reader-editor-line-height); }
+
+.annotation-tsv-editor .cm-scroller,
+.scoreviewer-managed-reader #input.ace_editor {
+  font-family: Menlo, "DejaVu Sans Mono", monospace;
+}
+
+.scoreviewer-managed-reader #input .ace_scroller {
+  background: var(--reader-editor-background);
+}
+
+.annotation-tsv-editor .cm-gutters,
+.scoreviewer-managed-reader #input .ace_gutter {
+  background: var(--reader-editor-gutter);
+  color: var(--reader-editor-gutter-text);
+  border-right: 1px solid var(--reader-editor-gutter-border);
+}
