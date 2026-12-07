@@ -46,25 +46,35 @@ async def respond_to_reader(context, source, question, history, validate, emit):
             index = await asyncio.to_thread(read_index)
         return index
 
-    async def read_annotation_targets(first_measure: PositiveInt = 1, last_measure: PositiveInt | None = None):
-        """List 1-based measure ordinals, printed numbers and page numbers. Supply a range of up to 12 measures to also read their exact note IDs and pitches."""
+    async def read_annotation_targets(
+        first_measure: PositiveInt = 1,
+        last_measure: PositiveInt | None = None,
+        note_measures: Annotated[list[PositiveInt], Field(max_length=48)] | None = None,
+    ):
+        """List up to 400 written measures as rows of ordinal, printed number and page. Pass note_measures to look up exact notes for several separate measures in one call. Without note_measures, an explicitly requested range of up to 12 measures includes their notes."""
         score = await annotation_index()
         if score is None:
             return {'error': 'Save the current score or draft in Reader before staging TSV annotations.'}
         end = last_measure or first_measure + 399
-        result = {'measure_count': len(score['measures']), 'measures': [
-            {'ordinal': number, 'label': score['targets'][target]['measure_label'], 'page': score['targets'][target]['page']}
+        result = {'measure_count': len(score['measures']), 'measure_columns': ['ordinal', 'printed_number', 'page'], 'measures': [
+            [number, score['targets'][target]['measure_label'], score['targets'][target]['page']]
             for number, target in enumerate(score['measures'], 1) if first_measure <= number <= min(end, first_measure + 399)
         ]}
         if groups and not context.annotations:
             result['saved_annotations'] = annotation_context(list(groups.values()))
-        if last_measure is not None and 0 <= last_measure - first_measure < 12:
-            result['notes'] = [
-                {'target': target, 'measure': note['measure'], 'staff': note['staff'],
-                 'beat': note['beat'], 'pitch': note['pitch']}
+        requested_notes = set(note_measures or ())
+        if note_measures is None and last_measure is not None and 0 <= last_measure - first_measure < 12:
+            requested_notes.update(range(first_measure, last_measure + 1))
+        if requested_notes:
+            notes = [
+                [target, note['measure'], note['staff'], note['beat'], note['pitch']]
                 for target, note in score['targets'].items()
-                if note['kind'] == 'note' and first_measure <= note['measure'] <= last_measure
-            ][:600]
+                if note['kind'] == 'note' and note['measure'] in requested_notes
+            ]
+            result['note_columns'] = ['target', 'measure_ordinal', 'staff', 'beat', 'pitch']
+            result['notes'] = notes[:1200]
+            if len(notes) > 1200:
+                result['notes_truncated'] = True
         return result
 
     async def stage_annotations(
@@ -143,7 +153,8 @@ async def respond_to_reader(context, source, question, history, validate, emit):
         'Answer ordinary analysis in chat without staging changes. For an explicit request to add, update, or delete '
         'annotations, call the annotation tools and stage the changes on the score. Requests to mark form, sections, '
         'phrases, or harmonic events on the score as Annotation or TSV use stage_annotations. Use read_annotation_targets '
-        'to verify measure ordinals and printed numbers, especially with pickups or repeats. Use short text such as '
+        'to verify measure ordinals and printed numbers, especially with pickups or repeats. Batch note lookups with '
+        'note_measures and submit the complete annotation proposal in one staging call. Use short text such as '
         'A · 8 小节 · ① or B♭ 低音. Put the section label and first phrase number together if they start at the same spot. '
         'Check a requested bass note against the actual music. Include only the changes the user asked for. '
         'For explicit changes to the underlying notation, use stage_kern. For a request involving both, stage the '

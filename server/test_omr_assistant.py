@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from openai import AsyncOpenAI
 import httpx2 as httpx
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .agent_model import run_agent
 from .omr_assistant import AssistantRequest, LocationReply, propose_kern
@@ -19,6 +20,28 @@ class LocationTests(TestCase):
 
 
 class MuseAgentModelTests(IsolatedAsyncioTestCase):
+    async def test_score_request_can_finish_after_nine_tool_calls(self):
+        calls = []
+
+        async def read_measure(measure: int):
+            calls.append(measure)
+            return measure
+
+        async def stream(messages, info):
+            if len(calls) < 9:
+                measure = len(calls) + 1
+                yield {0: DeltaToolCall('read_measure', json.dumps({'measure': measure}))}
+            else:
+                yield 'All nine measures read.'
+
+        with (patch('server.agent_model.available', return_value=True),
+              patch.dict('os.environ', {'SCOREVIEWER_OMR_AI_MODEL': 'test'}),
+              patch('server.agent_model.OpenAIResponsesModel', return_value=FunctionModel(stream_function=stream))):
+            result = await run_agent('Read the score.', 'Read measures 1–9.', tools=[read_measure])
+
+        self.assertEqual(calls, list(range(1, 10)))
+        self.assertEqual(result, 'All nine measures read.')
+
     async def test_plain_responses_stream_text_before_the_result(self):
         def event(kind, **data):
             return 'data: ' + json.dumps({'type': kind, **data}) + '\n\n'

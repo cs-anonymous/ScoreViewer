@@ -1,12 +1,41 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
 from .agent_store import automatic_heading, thread_summary
 from .omr import OmrJobs
+
+
+class AgentHistoryTests(IsolatedAsyncioTestCase):
+    async def test_long_conversation_keeps_a_summary_and_recent_turns(self):
+        with TemporaryDirectory() as root:
+            jobs = OmrJobs(Path(root), str, None, None)
+            jobs.prepare_database()
+            store = jobs.chat.store
+            with jobs.database() as db:
+                thread = store.create(db, 'alice', 'score', 'piece', 'Piece')['id']
+            for number in range(7):
+                run = str(number)
+                store.start(run, thread, 'ask', 0, f'Question {number}')
+                store.finish(run, thread, f'Answer {number}')
+            cached = store.start('new', thread, 'ask', 0, 'Follow-up')
+            with patch('server.omr_chat.run_agent', new_callable=AsyncMock, return_value='The form is ABA.') as model:
+                history = await jobs.chat.compact_history(thread, *cached, lambda *args, **kwargs: None)
+                summarized = json.loads(model.call_args.args[1])
+                self.assertEqual(summarized['messages'][0]['text'], 'Question 0')
+                self.assertEqual(summarized['messages'][-1]['text'], 'Answer 2')
+            self.assertIn('The form is ABA.', history[0].content)
+            self.assertEqual(history[1].content, 'Question 3')
+            self.assertEqual(history[-1].content, 'Answer 6')
+            store.finish('new', thread, 'Follow-up answer')
+            summary, recent = store.start('next', thread, 'ask', 0, 'Next question')
+            self.assertEqual(summary, 'The form is ABA.')
+            self.assertEqual(recent[0]['text'], 'Question 3')
+            self.assertEqual(len(store.state('alice', thread, 'score', 'piece', 0)['messages']), 17)
 
 
 class AgentStoreTests(TestCase):

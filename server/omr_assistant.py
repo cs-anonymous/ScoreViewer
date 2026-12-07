@@ -40,7 +40,7 @@ class AssistantMessage(BaseModel):
 class AssistantRequest(BaseModel):
     question: ChatText
     kern: KernText
-    history: list[AssistantMessage] = Field(default_factory=list, max_length=6)
+    history: list[AssistantMessage] = Field(default_factory=list, max_length=13)
 
 
 class AssistantReply(BaseModel):

@@ -83,6 +83,10 @@ class AgentStore:
             db.execute('ALTER TABLE agent_threads ADD COLUMN automatic_title INTEGER')
         if 'local_title' not in columns:
             db.execute('ALTER TABLE agent_threads ADD COLUMN local_title TEXT')
+        if 'history_summary' not in columns:
+            db.execute("ALTER TABLE agent_threads ADD COLUMN history_summary TEXT NOT NULL DEFAULT ''")
+        if 'summarized_through' not in columns:
+            db.execute('ALTER TABLE agent_threads ADD COLUMN summarized_through INTEGER NOT NULL DEFAULT 0')
         if not db.execute("SELECT 1 FROM agent_migrations WHERE name='chatkit'").fetchone():
             self.import_chatkit(db)
             db.execute("INSERT INTO agent_migrations VALUES ('chatkit')")
@@ -167,7 +171,10 @@ class AgentStore:
     def create(db, owner, scope, resource, title, *, automatic=False, local_title=None):
         stamp = now()
         thread_id = uuid4().hex
-        db.execute('INSERT INTO agent_threads VALUES (?,?,?,?,?,?,?,?,?)',
+        db.execute("""
+            INSERT INTO agent_threads (id, owner, scope, resource, title, created_at, updated_at, automatic_title, local_title)
+            VALUES (?,?,?,?,?,?,?,?,?)
+        """,
                    (thread_id, owner, scope, resource, title, stamp, stamp, automatic, local_title))
         return AgentStore.thread(db, owner, thread_id)
 
@@ -207,11 +214,22 @@ class AgentStore:
     def start(self, run_id, thread_id, operation, page, question):
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
+            thread = db.execute(
+                'SELECT history_summary, summarized_through FROM agent_threads WHERE id=?', (thread_id,)
+            ).fetchone()
             history = db.execute("""
-                SELECT role, text FROM agent_messages WHERE thread=? AND activity=0 ORDER BY seq DESC LIMIT 6
-            """, (thread_id,)).fetchall()
+                SELECT seq, role, substr(text, 1, 4000) AS text FROM agent_messages
+                WHERE thread=? AND activity=0 AND seq>? AND trim(text)<>'' ORDER BY seq
+            """, (thread_id, thread['summarized_through'])).fetchall()
             self.begin_run(db, run_id, thread_id, operation, page, question)
-            return list(reversed(history))
+            return thread['history_summary'], history
+
+    def save_history_summary(self, thread, through, summary):
+        with self.database() as db:
+            db.execute("""
+                UPDATE agent_threads SET history_summary=?, summarized_through=?
+                WHERE id=? AND summarized_through<?
+            """, (summary, through, thread, through))
 
     def begin_run(self, db, run_id, thread, operation, page, question=None):
         if db.execute("SELECT 1 FROM agent_runs WHERE thread=? AND state='running'", (thread,)).fetchone():
