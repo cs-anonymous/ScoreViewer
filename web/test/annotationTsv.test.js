@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatAnnotationTsv, parseAnnotationTsv, splitAnnotationGroup } from '../src/annotationTsv.js'
+import { annotationTsvLines, formatAnnotationTsv, parseAnnotationTsv, splitAnnotationGroup } from '../src/annotationTsv.js'
 
 const layer = {
   score_revision: '1'.repeat(64), kern_sha256: '2'.repeat(64),
@@ -36,4 +36,17 @@ test('TSV writes defaults for optional annotation fields omitted by the server',
   const [text, warning] = parseAnnotationTsv(document, layer)
   assert.deepEqual(text.items[0], { target, role: 'text', text: 'B♭ 低音', placement: 'above', staff: null, offset: null })
   assert.deepEqual(warning.items[0], { target, circle: false, accidental: '♭' })
+})
+
+test('rainbow columns and group selection follow quoted multiline fields', () => {
+  const input = '[text]\tfirst\t1\t#7546A3\t""\tmanual\t""\n' +
+    'note-L6F2S2\ttext\t"line 1\tstill text\n[text]\tinside quote\nline ""3"""\tabove\t""\t""\n\n' +
+    '[box]\tsecond\t2\t#138A8E\t""\tmanual\t""\nnote-L7F2'
+  const rows = annotationTsvLines(input)
+  assert.deepEqual(rows.map(row => row.group), ['first', 'first', 'first', 'first', '', 'second', 'second'])
+  assert.equal(rows[2].fields[0].column, 2)
+  assert.equal(rows[2].fields[0].value, '[text]\tinside quote')
+  assert.equal(rows[3].fields[1].column, 3)
+  assert.equal(rows[3].fields[1].value, 'above\t')
+  assert.equal(rows.map(row => row.fields.map(field => field.value).join('')).join('\n'), input)
 })

@@ -2,6 +2,7 @@
 import { submitOnEnter } from './agentContext.js'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Download, Pencil, Upload, X } from '@lucide/vue'
+import AnnotationTsvEditor from './AnnotationTsvEditor.vue'
 import { ANNOTATION_TYPES as types, beatNumber, byScoreOrder, formatAnnotationTsv as format, parseAnnotationTsv as parse, splitAnnotationGroup } from './annotationTsv.js'
 import { lineChanges } from './kernReview.js'
 import { READER_DEFAULTS } from './panelSettings.js'
@@ -43,7 +44,7 @@ const circle = ref(true)
 const label = ref('')
 const role = ref('text')
 const placement = ref('above')
-const toolsOpen = ref(true)
+const entryMode = ref('selection')
 const from = ref(1)
 const pageFrom = ref(1)
 const pageThrough = ref(1)
@@ -85,7 +86,8 @@ const canSave = computed(() => Boolean(layer.value && layer.value.score_revision
 const canEdit = computed(() => canSave.value && !preview.value)
 const savedTsv = computed(() => layer.value ? format(layer.value, layer.value.groups) : '')
 const isDirty = computed(() => Boolean(layer.value && raw.value !== savedTsv.value))
-const activeGroup = computed(() => shownGroups.value.find(group => group.id === selectedGroup.value))
+const activeGroup = computed(() => shownGroups.value.find(group => group.id === selectedGroup.value) ??
+  (preview.value ? removals.value.find(group => group.id === selectedGroup.value) : undefined))
 const measures = computed(() => layer.value?.measures ?? [])
 const pageCount = computed(() => layer.value?.page_count || 0)
 const validPages = computed(() => Number.isInteger(pageFrom.value) && Number.isInteger(pageThrough.value) &&
@@ -170,13 +172,13 @@ function setOverlay() {
   ] : filteredGroups.value
   view.setAnnotations?.({
     groups: visible.value ? changes : [],
-    selected: editing && toolsOpen.value ? selection.value.map(id => ({ id })) : [],
-    targets: layer.value.targets, tool: toolsOpen.value ? tool.value : null, editing,
+    selected: editing ? selection.value.map(id => ({ id })) : [],
+    targets: layer.value.targets, tool: tool.value, editing,
     textFont: textFonts[textFont.value].family, textSize: textSize.value, fingeringSize: fingeringSize.value,
   })
 }
 watch([
-  () => props.viewer, () => props.rendered, () => props.blocked, () => props.open, toolsOpen,
+  () => props.viewer, () => props.rendered, () => props.blocked, () => props.open,
   filteredGroups, visible, previousGroups, changedIds, recolored, colorOnly, preview, selection, tool, syntax, canEdit, textFont, textSize, fingeringSize],
   setOverlay, { deep: true, flush: 'post' })
 
@@ -287,7 +289,7 @@ function setTool(value) {
 }
 
 function pick(ids, toggle) {
-  if (!props.open || !toolsOpen.value || !canEdit.value || syntax.value) return
+  if (!props.open || !canEdit.value || syntax.value) return
   const accepted = ids.filter(id => {
     const target = layer.value.targets[id]
     return target && (tool.value === 'text' || target.kind === 'note')
@@ -302,9 +304,9 @@ function pick(ids, toggle) {
 }
 
 function selectGroup(id) {
-  if (!props.open) return
-  const group = [...groups.value, ...proposals.value].find(item => item.id === id)
-  if (group) selectedGroup.value = group.id
+  if (!shownGroups.value.some(group => group.id === id) && !removals.value.some(group => group.id === id)) return
+  selectedGroup.value = id
+  if (!props.open) emit('inspect-group')
 }
 
 function entries(measure = false) {
@@ -530,14 +532,6 @@ async function decideProposals(apply) {
   }
 }
 
-function editTsvKey(event) {
-  if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || !canEdit.value) return
-  event.preventDefault()
-  const input = event.target
-  input.setRangeText('	', input.selectionStart, input.selectionEnd, 'end')
-  updateTsv(input.value)
-}
-
 function updateItem(group, index, change) {
   const items = group.items.map((item, i) => i === index ? { ...item, ...change } : item)
   try {
@@ -590,11 +584,9 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
     <p v-if="problem" role="alert">{{ problem }} <button v-if="!layer" class="text-button" type="button" @click="load([score.id, score.revision])">Retry</button></p>
     <p v-if="message" role="status">{{ message }}</p>
     <div v-if="layer" class="annotation-editor">
-      <div class="annotation-actions annotation-display" aria-label="Annotation display">
+      <div class="annotation-controls" aria-label="Annotation display">
         <label><input v-model="visible" type="checkbox" /> Show annotations</label>
         <label>Filter <select v-model="filter"><option value="">All types</option><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
-      </div>
-      <div class="annotation-actions annotation-display">
         <label>Text font <select :value="textFont" @change="emit('display-change', { annotationFont: $event.target.value })">
           <option v-for="(font, id) in textFonts" :key="id" :value="id">{{ font.label }}</option>
         </select></label>
@@ -610,107 +602,95 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
         <label v-for="item in imported" :key="item.group.id"><input v-model="useImported" type="checkbox" :value="item.group.id" /> {{ item.conflict ? 'Replace' : 'Add' }} {{ item.group.id }} · Page {{ item.group.page }}</label>
         <div class="annotation-actions"><button class="primary" type="button" @click="applyImport">Import selected</button><button class="secondary" type="button" @click="imported = null">Cancel</button></div>
       </div>
-      <details class="annotation-tools" :open="toolsOpen" @toggle="toolsOpen = $event.target.open">
-        <summary><Pencil :size="14" /> Tools</summary>
-        <fieldset :disabled="!canEdit || Boolean(syntax)" class="annotation-fields">
-          <label>Tool <select :value="tool" @change="setTool($event.target.value)"><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
-          <label>Group color <input v-model="color" type="color" /></label>
-          <label>Group description <textarea v-model="description" maxlength="2000" rows="2" /></label>
-          <template v-if="tool === 'fingering'">
-            <label>Hand <select v-model="hand"><option value="">Unspecified</option><option value="left">Left</option><option value="right">Right</option></select></label>
-            <label>Default finger <input v-model.number="digit" type="number" min="1" max="5" /></label>
-            <label v-for="id in selectedNotes" :key="id">{{ id }} <input v-model.number="notesDigits[id]" :aria-label="'Finger for ' + id" type="number" min="1" max="5" /></label>
-          </template>
-          <template v-else-if="tool === 'warning'">
-            <label><input v-model="circle" type="checkbox" /> Circle note</label>
-            <label>Accidental <select v-model="accidental"><option value="">None</option><option>♯</option><option>♭</option><option>♮</option></select></label>
-          </template>
-          <template v-else-if="tool === 'text'">
-            <label>Content <textarea v-model="label" maxlength="2000" rows="2" /></label>
-            <label>Kind <select v-model="role"><option value="text">Text</option><option value="chord">Chord</option></select></label>
-            <label>Placement <select v-model="placement"><option value="above">Above</option><option value="below">Below</option></select></label>
-            <details>
-              <summary>Place at a beat</summary>
-              <label>Measure <input v-model.number="from" type="number" min="1" :max="measures.length" /></label>
-              <label>Staff <input v-model.number="staff" type="number" min="1" /></label>
-              <label>Beat offset (quarter notes) <input v-model="offset" placeholder="0 or 1/2" /></label>
-              <button class="secondary" type="button" @click="addGroup(true)">Add at beat</button>
-            </details>
-          </template>
-          <p v-if="selection.length" role="status">{{ selection.length }} selected</p>
-          <p v-else>{{ tool === 'box' ? 'Drag a box or tap notes on the score.' : 'Select targets on the score.' }}</p>
-          <div class="annotation-actions">
-            <button class="primary" type="button" :disabled="!selection.length" @click="addGroup()">Add group</button>
-            <button v-if="activeGroup?.type === tool" class="secondary" type="button" :disabled="!selection.length" @click="appendToGroup">Add to group</button>
-            <button v-if="selection.length" class="text-button" type="button" @click="selection = []">Clear selection</button>
+      <section class="annotation-tools" aria-label="Annotation tools">
+        <h3><Pencil :size="14" /> Tools</h3>
+        <fieldset :disabled="!canEdit || Boolean(syntax)">
+          <div class="annotation-controls">
+            <label>Tool <select :value="tool" @change="setTool($event.target.value)"><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
+            <label>Group color <input v-model="color" type="color" /></label>
+            <label class="annotation-wide">Description <input v-model="description" maxlength="2000" /></label>
+            <template v-if="tool === 'fingering'">
+              <label>Hand <select v-model="hand"><option value="">Unspecified</option><option value="left">Left</option><option value="right">Right</option></select></label>
+              <label>Default finger <input v-model.number="digit" type="number" min="1" max="5" /></label>
+              <label v-for="id in selectedNotes" :key="id">{{ id }} <input v-model.number="notesDigits[id]" :aria-label="'Finger for ' + id" type="number" min="1" max="5" /></label>
+            </template>
+            <template v-else-if="tool === 'warning'">
+              <label><input v-model="circle" type="checkbox" /> Circle note</label>
+              <label>Accidental <select v-model="accidental"><option value="">None</option><option>♯</option><option>♭</option><option>♮</option></select></label>
+            </template>
+            <template v-else-if="tool === 'text'">
+              <label>Kind <select v-model="role"><option value="text">Text</option><option value="chord">Chord</option></select></label>
+              <label>Placement <select v-model="placement"><option value="above">Above</option><option value="below">Below</option></select></label>
+              <label>Target <select v-model="entryMode"><option value="selection">Selected notes</option><option value="beat">Measure and beat</option></select></label>
+              <label>Content <input v-model="label" maxlength="2000" placeholder="Use \n for a line break" /></label>
+              <template v-if="entryMode === 'beat'">
+                <label>Measure <input v-model.number="from" type="number" min="1" :max="measures.length" /></label>
+                <label>Staff <input v-model.number="staff" type="number" min="1" /></label>
+                <label>Beat offset <input v-model="offset" placeholder="0 or 1/2" title="Offset in quarter notes" /></label>
+              </template>
+            </template>
+            <div class="annotation-actions annotation-wide">
+              <button v-if="tool === 'text' && entryMode === 'beat'" class="primary" type="button" @click="addGroup(true)">Add at beat</button>
+              <button v-else class="primary" type="button" title="Select notes on the score. Shift-click an annotated note to select it."
+                :disabled="!selection.length" @click="addGroup()">Add group</button>
+              <button v-if="activeGroup?.type === tool && selection.length" class="secondary" type="button" @click="appendToGroup">Add to group</button>
+              <button v-if="selection.length" class="text-button" type="button" @click="selection = []">Clear selection</button>
+              <small v-if="selection.length" role="status">{{ selection.length }} selected</small>
+            </div>
           </div>
         </fieldset>
-      </details>
+      </section>
 
-      <div v-if="preview" class="annotation-tsv-section">
-        <span>TSV changes</span>
-        <pre class="annotation-tsv annotation-diff" aria-label="Annotation TSV changes" tabindex="0"><template
-          v-for="(change, index) in tsvDiff" :key="index"><span
-            :data-change="change.added ? 'add' : change.removed ? 'remove' : undefined">{{ change.value }}</span></template></pre>
-      </div>
-      <label v-else class="annotation-tsv-section">
-        <span>TSV editor</span>
-        <textarea class="annotation-tsv" spellcheck="false" aria-label="Annotation TSV" :value="raw" :readonly="!canEdit"
-          @input="updateTsv($event.target.value)" @keydown="editTsvKey" />
-      </label>
+      <AnnotationTsvEditor :text="proposedTsv" :saved-text="raw" :diff="preview ? tsvDiff : null" :readonly="!canEdit"
+        :selected-group="selectedGroup" @change="updateTsv" @select-group="selectGroup" />
       <div v-if="syntax" role="alert">
         <p>{{ syntax }}</p>
         <button v-if="syntax.includes('belongs to page')" class="text-button" type="button" @click="repairPages">Split by page</button>
         <button class="text-button" type="button" @click="changeGroups(groups)">Restore last valid TSV</button>
       </div>
 
-      <section v-if="activeGroup" class="annotation-fields" aria-label="Annotation group details">
-        <div class="annotation-panel-heading">
+      <section v-if="activeGroup" class="annotation-controls annotation-group-details" aria-label="Annotation group details">
+        <div class="annotation-panel-heading annotation-wide">
           <strong>{{ types[activeGroup.type].label }} · Page {{ activeGroup.page }}</strong>
           <button class="icon-button" type="button" title="Close group details" aria-label="Close group details" @click="selectedGroup = ''"><X :size="14" /></button>
         </div>
-        <small>{{ activeGroup.source === 'assistant' ? 'MuseAgent' : 'Manual' }}<template v-if="activeGroup.updated_at"> · {{ new Date(activeGroup.updated_at).toLocaleString() }}</template></small>
+        <small class="annotation-wide">{{ activeGroup.source === 'assistant' ? 'MuseAgent' : 'Manual' }}<template v-if="activeGroup.updated_at"> · {{ new Date(activeGroup.updated_at).toLocaleString() }}</template></small>
         <label>Color <input type="color" :value="activeGroup.color" :disabled="!canEdit || Boolean(syntax)" @input="updateGroup(activeGroup.id, {color: $event.target.value})" /></label>
-        <label>Description <textarea :value="activeGroup.description" :readonly="!canEdit || Boolean(syntax)" maxlength="2000" rows="2" @input="updateGroup(activeGroup.id, {description: $event.target.value})" /></label>
-        <details v-if="['fingering', 'text', 'warning'].includes(activeGroup.type)">
+        <label>Description <input :value="activeGroup.description.replace(/\r\n?|\n/g, '\\n')" :readonly="!canEdit || Boolean(syntax)"
+          maxlength="2000" @change="updateGroup(activeGroup.id, {description: $event.target.value.replace(/\\n/g, '\n')})" /></label>
+        <details v-if="['fingering', 'text', 'warning'].includes(activeGroup.type)" class="annotation-wide">
           <summary>Edit entries</summary>
-          <fieldset v-for="(item, i) in activeGroup.items" :key="item.target + ':' + (item.offset ?? '')" class="annotation-fields"
+          <fieldset v-for="(item, i) in activeGroup.items" :key="item.target + ':' + (item.offset ?? '')"
             :disabled="!canEdit || Boolean(syntax)">
             <legend>{{ item.target }}</legend>
-            <template v-if="activeGroup.type === 'fingering'">
-              <label>Finger <select :value="item.digit" @change="updateItem(activeGroup, i, {digit: Number($event.target.value)})">
-                <option v-for="finger in 5" :key="finger" :value="finger">{{ finger }}</option>
-              </select></label>
-              <label>Hand <select :value="item.hand" @change="updateItem(activeGroup, i, {hand: $event.target.value})">
-                <option value="">Unspecified</option><option value="left">Left</option><option value="right">Right</option>
-              </select></label>
-            </template>
-            <template v-else-if="activeGroup.type === 'text'">
-              <label>Content <textarea :value="item.text" maxlength="2000" rows="2"
-                @change="updateItem(activeGroup, i, {text: $event.target.value})" /></label>
-              <label>Placement <select :value="item.placement" @change="updateItem(activeGroup, i, {placement: $event.target.value})">
-                <option value="above">Above</option><option value="below">Below</option>
-              </select></label>
-            </template>
-            <template v-else>
-              <label><input :checked="item.circle" type="checkbox" @change="updateItem(activeGroup, i, {circle: $event.target.checked})" /> Circle note</label>
-              <label>Accidental <select :value="item.accidental" @change="updateItem(activeGroup, i, {accidental: $event.target.value})">
-                <option value="">None</option><option>♯</option><option>♭</option><option>♮</option>
-              </select></label>
-            </template>
+            <div class="annotation-controls">
+              <template v-if="activeGroup.type === 'fingering'">
+                <label>Finger <select :value="item.digit" @change="updateItem(activeGroup, i, {digit: Number($event.target.value)})">
+                  <option v-for="finger in 5" :key="finger" :value="finger">{{ finger }}</option>
+                </select></label>
+                <label>Hand <select :value="item.hand" @change="updateItem(activeGroup, i, {hand: $event.target.value})">
+                  <option value="">Unspecified</option><option value="left">Left</option><option value="right">Right</option>
+                </select></label>
+              </template>
+              <template v-else-if="activeGroup.type === 'text'">
+                <label>Content <input :value="item.text.replace(/\r\n?|\n/g, '\\n')" maxlength="2000"
+                  @change="updateItem(activeGroup, i, {text: $event.target.value})" /></label>
+                <label>Placement <select :value="item.placement" @change="updateItem(activeGroup, i, {placement: $event.target.value})">
+                  <option value="above">Above</option><option value="below">Below</option>
+                </select></label>
+              </template>
+              <template v-else>
+                <label><input :checked="item.circle" type="checkbox" @change="updateItem(activeGroup, i, {circle: $event.target.checked})" /> Circle note</label>
+                <label>Accidental <select :value="item.accidental" @change="updateItem(activeGroup, i, {accidental: $event.target.value})">
+                  <option value="">None</option><option>♯</option><option>♭</option><option>♮</option>
+                </select></label>
+              </template>
+            </div>
           </fieldset>
         </details>
-        <div class="annotation-actions"><button class="text-button" type="button" @click="locate(activeGroup)">Locate</button>
+        <div class="annotation-actions annotation-wide"><button class="text-button" type="button" @click="locate(activeGroup)">Locate</button>
           <button class="text-button" type="button" :disabled="!canEdit || Boolean(syntax)" @click="deleteGroup(activeGroup.id)">Delete group</button></div>
       </section>
-
-      <ul v-if="filteredGroups.length" class="annotation-groups" aria-label="Annotation groups">
-        <li v-for="group in filteredGroups" :key="group.id">
-          <button type="button" class="tree-row" :aria-pressed="selectedGroup === group.id" @click="selectGroup(group.id); locate(group)">
-            <span class="annotation-swatch" :style="{background: group.color}"></span>{{ types[group.type].label }} · Page {{ group.page }} <span class="folder-count">{{ group.items.length }}</span>
-          </button>
-        </li>
-      </ul>
 
     </div>
   </section>

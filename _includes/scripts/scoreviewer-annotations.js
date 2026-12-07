@@ -203,14 +203,25 @@ function connectReaderAnnotations() {
     return element.matches(".measure") ? null : element;
   };
   scroller.addEventListener("click", event => {
-    if (!readerAnnotationView.editing) return;
     if (ignoreClick) { ignoreClick = false; return; }
-    const group = event.target.closest("[data-group]");
-    const element = readerAnnotationView.tool ? hit(event) : null;
+    const mark = event.target.closest(".reader-annotations [data-group]");
+    const target = event.target.closest(readerAnnotationSelector);
+    let group = mark?.dataset.group;
+    if (!group && target && !event.shiftKey) {
+      const chord = target.closest("g.chord[id]");
+      const measure = target.closest("g.measure[id]");
+      const ids = new Set([target.id, chord?.id]);
+      const direct = readerAnnotationView.groups.find(group => group.items.some(item => ids.has(item.target)));
+      const address = readerAnnotationView.targets[target.id];
+      const atBeat = measure && address?.beat !== undefined && readerAnnotationView.groups.find(group => group.items.some(item =>
+        item.target === measure.id && item.offset === address.beat && item.staff === address.staff));
+      group = (direct ?? atBeat)?.id;
+    }
+    const element = readerAnnotationView.editing && readerAnnotationView.tool ? hit(event) : null;
     if (!group && !element) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (group) emitScoreViewerMessage("annotation-group", { id: group.dataset.group });
+    if (group) emitScoreViewerMessage("annotation-group", { id: group });
     else emitScoreViewerMessage("annotation-pick", { ids: [element.id], toggle: true });
   }, true);
 

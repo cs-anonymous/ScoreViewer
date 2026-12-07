@@ -51,6 +51,36 @@ function tsvRows(text) {
   return rows
 }
 
+export function annotationTsvLines(text) {
+  let group = '', column = 0, quoted = false, startOfField = true
+  return text.split('\n').map(line => {
+    if (!quoted) {
+      const header = /^\[(\w+)\]\t([A-Za-z0-9][\w.-]*)\t/.exec(line)
+      if (header && Object.hasOwn(ANNOTATION_TYPES, header[1])) group = header[2]
+      else if (!line.trim() || line.startsWith('!')) group = ''
+      column = 0
+      startOfField = true
+    }
+    const fields = []
+    let start = 0
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i]
+      if (quoted && char === '"') {
+        if (line[i + 1] === '"') i++
+        else quoted = false
+      } else if (!quoted && char === '\t') {
+        fields.push({ column: column++, value: line.slice(start, i + 1) })
+        start = i + 1
+        startOfField = true
+        continue
+      } else if (startOfField && char === '"') quoted = true
+      startOfField = false
+    }
+    fields.push({ column, value: line.slice(start) })
+    return { group, fields }
+  })
+}
+
 function validateItem(group, item, row, layer, checkPage) {
   const target = layer.targets[item.target]
   if (!target) throw errorAt(row, 1, 'This address is missing from the current score version.')
