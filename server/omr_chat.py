@@ -40,7 +40,8 @@ class ReviewRange(BaseModel):
 class ChatRequest(BaseModel, extra='forbid'):
     thread: str
     question: ChatText
-    operation: Literal['ask', 'edit', 'locate', 'review', 'transcoda'] = 'ask'
+    operation: Literal['ask', 'edit', 'locate', 'form', 'review', 'transcoda'] = 'ask'
+    annotate_form: bool = False
     kern: KernText | None = None
     revision: str | None = None
     page_range: ReviewRange | None = None
@@ -156,6 +157,10 @@ class OmrChat:
             raise HTTPException(422, 'Open the editable score or OMR page to request Kern changes.')
         if operation == 'locate' and (context.scope != 'score' or context.read_only):
             raise HTTPException(422, 'Open the score in Reader to locate a passage.')
+        if operation == 'form' and (context.scope != 'score' or context.read_only):
+            raise HTTPException(422, 'Open the score in Reader to analyze its form.')
+        if request.annotate_form and (operation != 'form' or context.annotation_revision is None):
+            raise HTTPException(422, 'Save the score in Reader before requesting form annotations.')
         if operation != 'review' and context.scope in ('score', 'omr') and not context.kern:
             raise HTTPException(422, 'Open the score or a recognized page before sending a message.')
         if request.page_range and operation != 'review':
@@ -164,7 +169,7 @@ class OmrChat:
             raise HTTPException(409, 'This version changed. Reload the score or page before sending.')
 
         async def execute(history, emit):
-            return await self.respond(context, operation, request.question, history, emit)
+            return await self.respond(context, operation, request.question, history, emit, annotate_form=request.annotate_form)
 
         return self.submit(context, request.thread, operation, request.question, execute)
 
@@ -275,7 +280,7 @@ class OmrChat:
                 history = [AssistantMessage(role=row['role'], content=row['text']) for row in rows[-4:]]
                 if summary and len(history) < 4:
                     history.insert(0, AssistantMessage(role='assistant', content=summary))
-            elif operation in ('ask', 'edit', 'locate'):
+            elif operation in ('ask', 'edit', 'locate', 'form'):
                 history = await self.compact_history(thread, summary, rows, emit, prompt=(context.kern or '') + question)
             else:
                 history = []
@@ -340,7 +345,7 @@ class OmrChat:
         return StreamingResponse(stream_events(), media_type='text/event-stream',
                                  headers={'X-Accel-Buffering': 'no', 'Cache-Control': 'no-store'})
 
-    async def respond(self, context, operation, question, history, emit):
+    async def respond(self, context, operation, question, history, emit, *, annotate_form=False):
         if context.scope == 'library':
             return await self.search_library(context, question, history, emit), None
         if context.scope == 'general':
@@ -368,7 +373,8 @@ class OmrChat:
             links = source_links(reply.locations, source)
             return append_links(reply.message, links), None
         if context.scope == 'score' and not context.read_only:
-            return await respond_to_reader(context, source, question, history, self.validate, emit)
+            return await respond_to_reader(context, source, question, history, self.validate, emit,
+                                           form=operation == 'form', annotate_form=annotate_form)
 
         instructions = (
             'You are NotaDance’s score assistant. Answer the latest question directly in the user’s language. '

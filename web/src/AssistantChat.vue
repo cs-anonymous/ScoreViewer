@@ -18,8 +18,13 @@ const emit = defineEmits([
 ])
 const operationTitles = { edit: 'Edit', form: 'Form analysis', synthesize: 'Synthesize', review: 'Review pages' }
 const editPrompt = '请按以下要求修改当前乐谱，保留其余记谱内容，并提供可预览的修改建议。\n\n修改要求：'
-const formPrompt = `请分析当前乐谱的曲式。先概述整体曲式与主调，再列出各段落及其中的乐句。每段写明小节范围、乐句数量、主要调性及变化，并用主题重复、对比、再现或终止式说明划分依据。请用 Markdown 表格呈现各段落。标出有歧义的边界或无法确定的小节范围。分析仅在对话中呈现。`
+const formPrompt = '请分析当前乐谱的曲式。先概述整体曲式与主调，再用 Markdown 表格列出段落、乐句的小节范围及主要调性变化。结合主题重复、对比、再现或终止式说明划分依据，并指出有歧义的边界。'
+const formAnnotationPrompt = `请同时用 Annotation 把曲式标到谱内，每个有标注的页面合成一组。
+按实际曲式标记段落和起止小节，如 A、B、A′、Coda。乐句用 ①②③ 编号，每个段落重新编号。请以完整乐句划分，默认每句至少 4 小节。若第 1–6 小节是一个完整乐句，就合为一句，避免把动机拆成多个乐句。
+段落和乐句标在起始 measure 上，并写明范围。序号后可以用短词描述内容。段落和首句同时开始时合成一条，如「A(1-14) ①(1-6)开头」。单乐句的 Coda 只标段落与范围。跨页时页首不加「B 续」等续标。
+有分析意义的变化可用简洁文字标在实际音符上方或下方。若怀疑第 6 小节有 B♭ 低音，请先核实当前乐谱，再将「B♭ 低音」标在对应音符附近。`
 const input = ref('')
+const annotateForm = ref(false)
 const chatDraft = ref('')
 const composerInput = ref(null)
 const operation = ref('ask')
@@ -49,8 +54,12 @@ const validRange = computed(() => !projectScope.value || scope.value !== 'range'
   fromPage.value >= 1 && fromPage.value <= throughPage.value && throughPage.value <= props.totalPages
 ))
 const requiresScore = computed(() => ['omr', 'reader', 'melody'].includes(props.mode))
+const formEdits = computed(() => operation.value === 'form' && annotateForm.value)
+const messageLimit = computed(() => formEdits.value ? 3998 - formAnnotationPrompt.length : 4000)
 const canSend = computed(() => Boolean(input.value.trim() && state.value?.id && state.value?.available && !pending.value &&
-  !props.busy && validRange.value && (operation.value !== 'edit' || input.value.trim() !== editPrompt) && (projectScope.value ?
+  !props.busy && validRange.value && input.value.trim().length <= messageLimit.value &&
+  (!formEdits.value || (props.revision && !props.dirty && !props.preview)) &&
+  (operation.value !== 'edit' || input.value.trim() !== editPrompt) && (projectScope.value ?
     !props.dirty && !(props.review || activeReview.value) : !requiresScore.value || props.ready)))
 const canSynthesize = computed(() => Boolean(props.renderPerformance && state.value?.inspire_available &&
   props.ready && !props.preview && !props.busy && !pending.value && !synthesizing.value))
@@ -146,11 +155,11 @@ async function send() {
   submitting.value = true
   problem.value = ''
   input.value = ''
-  const action = operation.value === 'form' ? 'ask' :
-    operation.value === 'review' && scope.value === 'page' ? 'edit' : operation.value
+  const action = operation.value === 'review' && scope.value === 'page' ? 'edit' : operation.value
   try {
     const result = await agentApi(endpoint, { method: 'POST', data: {
-      thread, question, operation: action,
+      thread, question: formEdits.value ? question + '\n\n' + formAnnotationPrompt : question, operation: action,
+      annotate_form: formEdits.value || undefined,
       kern: requiresScore.value && !projectScope.value ? props.text : undefined,
       revision: !projectScope.value ? props.revision : undefined,
       page_range: projectScope.value && scope.value === 'range' ?
@@ -222,7 +231,10 @@ async function setOperation(action) {
   if (operation.value === 'ask') chatDraft.value = input.value
   operation.value = action
   if (action === 'ask') input.value = chatDraft.value
-  else if (action === 'form') input.value = formPrompt
+  else if (action === 'form') {
+    input.value = formPrompt
+    annotateForm.value = false
+  }
   else if (action === 'edit') input.value = editPrompt
   else if (action === 'review') {
     scope.value = 'project'
@@ -435,12 +447,16 @@ onBeforeUnmount(() => {
           <button type="button" class="text-button" @click="setOperation('ask')">Back to chat</button>
         </div>
         <p v-if="operation === 'synthesize'">Generate an expressive MIDI performance from the current score with INSPIRE and save it in My Library.</p>
-        <textarea v-else ref="composerInput" v-model="input" @keydown.enter="submitOnEnter"
-          :rows="['review', 'form'].includes(operation) ? 5 : 3" maxlength="4000"
+        <label v-if="operation === 'form'" class="agent-form-option">
+          <input v-model="annotateForm" type="checkbox" /> Modify score with annotations
+        </label>
+        <textarea v-if="operation !== 'synthesize'" ref="composerInput" v-model="input" @keydown.enter="submitOnEnter"
+          :rows="['review', 'form'].includes(operation) ? 5 : 3" :maxlength="messageLimit"
           :aria-label="operation === 'review' ? 'Review instructions' : 'Message'" />
         <p v-if="state && !state.available && operation !== 'synthesize'">Connect a model on the server to use MuseAgent.</p>
         <p v-else-if="!validRange">Choose a range from 1 to {{ totalPages }}.</p>
         <p v-else-if="projectScope && dirty">Save your edits before starting a project review.</p>
+        <p v-else-if="formEdits && (!revision || dirty || preview)">Save the score and resolve any Kern preview before adding form annotations.</p>
         <div v-if="operation === 'ask'" class="agent-chat-actions">
           <button v-if="!standalone && mode === 'reader'" type="button" class="text-button"
             :disabled="!ready || busy || Boolean(preview)" @click="setOperation('edit')">Edit</button>
@@ -494,6 +510,7 @@ onBeforeUnmount(() => {
 .agent-chat-range input { width: 4rem; }
 .agent-chat-form textarea { width: 100%; max-height: 25dvh; resize: vertical; font: inherit; border: 1px solid var(--line); border-radius: 7px; padding: .45rem; }
 .agent-chat-form label { justify-content: space-between; }
+.agent-chat-form .agent-form-option { justify-content: flex-start; }
 .agent-chat-send { justify-content: flex-end; }
 .agent-chat-decisions { display: flex; flex-wrap: wrap; gap: .4rem; padding: .4rem .65rem; }
 .agent-chat-error { font-size: .82rem; color: #a33d35; padding: .4rem .65rem; }

@@ -1417,7 +1417,7 @@ onBeforeUnmount(() => {
         </PlaybackControls>
         <AssistantChat v-if="reader && current && (!linkedScore || linkedScore === scoreAssistantResource)" ref="scoreAssistant" :key="scoreAssistantResource"
           :mode="scoreAssistantMode" :endpoint="scoreAssistantEndpoint" :guidance="current.title"
-          :text="current.text" :revision="current.revision" :ready="ready" :busy="busy || Boolean(synthesis)"
+          :text="current.text" :revision="current.revision" :ready="ready" :dirty="current.dirty" :busy="busy || Boolean(synthesis)"
           :dock="assistantDock" :open="assistantOpen" :expanded="assistantExpanded" :selected-thread="scoreAgentThread"
           :resource-title="current.title"
           :preview="melodyRoute ? null : current.agentPreview" :commit-suggestion="commitScoreSuggestion"

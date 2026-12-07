@@ -4,12 +4,16 @@ from unittest.mock import AsyncMock, patch
 
 from openai import AsyncOpenAI
 import httpx2 as httpx
-from pydantic_ai import exceptions
+from pydantic_ai import ModelRetry, exceptions
 from pydantic_ai.messages import CompactionPart, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .agent_model import run_agent
+from .annotations import score_index
 from .omr_assistant import AssistantRequest, LocationReply, propose_kern
+from .omr_chat import Context
+from .reader_agent import FormMeasureText, NoteText, respond_to_reader
+from .test_annotations import KERN
 
 
 class LocationTests(TestCase):
@@ -22,6 +26,32 @@ class LocationTests(TestCase):
 
 
 class MuseAgentModelTests(IsolatedAsyncioTestCase):
+    async def test_form_analysis_only_uses_annotation_tools_when_selected(self):
+        index = score_index(KERN)
+        context = Context('owner', 'score', kern=KERN, saved_kern=KERN, revision='revision', annotation_revision=0)
+        briefs = [
+            FormMeasureText(measure=1, text='A(1-4) ①(1-4)开头'),
+            FormMeasureText(measure=2, text='Coda(5-8)'),
+        ]
+        note = NoteText(target='note-L6F2S2', text='高声部', placement='below')
+        async def model(instructions, prompt, history, *, tools, emit):
+            if tools:
+                self.assertEqual([tool.__name__ for tool in tools], ['read_annotation_targets', 'stage_form_annotations'])
+                with self.assertRaises(ModelRetry):
+                    await tools[1](briefs, [NoteText(target=index['measures'][0], text='Invalid')])
+                self.assertEqual((await tools[1](briefs, [note]))['staged_groups'], 2)
+            return '曲式分析'
+        with patch('server.reader_agent.run_agent', side_effect=model) as run:
+            _, artifact = await respond_to_reader(context, KERN, '分析', [], None, None, form=True)
+            self.assertIsNone(artifact)
+            self.assertEqual(run.call_args.kwargs['tools'], [])
+            _, artifact = await respond_to_reader(context, KERN, '标注', [], None, None, form=True, annotate_form=True)
+        grouped = artifact['annotate']['groups']
+        self.assertEqual([(group['page'], len(group['items'])) for group in grouped], [(1, 2), (2, 1)])
+        self.assertEqual(grouped[0]['items'][1]['target'], note.target)
+        self.assertEqual(grouped[0]['items'][1]['placement'], 'below')
+        self.assertTrue(all(index['targets'][group['items'][0]['target']]['kind'] == 'measure' for group in grouped))
+
     async def test_score_request_can_exceed_the_old_model_and_tool_limits(self):
         calls = []
 
