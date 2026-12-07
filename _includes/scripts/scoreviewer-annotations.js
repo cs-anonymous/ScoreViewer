@@ -5,6 +5,7 @@ const readerAnnotationDefaults = {
 };
 const readerAnnotationView = { ...readerAnnotationDefaults };
 const readerAnnotationSelector = "g.note[id],g.chord[id],g.rest[id],g.mRest[id],g.measure[id]";
+let readerAnnotationLocation = 0;
 
 function setReaderAnnotations(options = {}) {
   Object.assign(readerAnnotationView, readerAnnotationDefaults, options);
@@ -178,14 +179,31 @@ function drawReaderAnnotationPages() {
   for (const item of scoreViewport.items) if (item.node.firstElementChild) drawReaderAnnotationPage(item);
 }
 
-async function locateReaderAnnotation(target) {
+async function locateReaderAnnotation(target, group, removed = false) {
+  const location = ++readerAnnotationLocation;
+  const version = scoreViewerRenderVersion;
   const page = await withRenderedScore(() => vrvWorker.execute("annotationElementPage", [target]));
-  if (!page) return;
+  if (!page || location !== readerAnnotationLocation || version !== scoreViewerRenderVersion) return;
   await showScoreViewportPage(page, false);
-  const item = scoreViewport.items[page - 1];
+  const item = await requestScoreViewportPage(page);
+  if (location !== readerAnnotationLocation || version !== scoreViewerRenderVersion) return;
   const element = Array.from(item?.node.querySelectorAll(readerAnnotationSelector) ?? []).find(node => node.id === target);
   const system = element?.closest(".system");
   if (system) centerScoreViewportSystem(system);
+  const layer = Array.from(item?.node.querySelectorAll(".reader-annotation-group") ?? []).find(node =>
+    node.dataset.group === group && (node.dataset.change === "removed") === removed);
+  if (!layer) return;
+  document.querySelectorAll(".reader-annotation-focus").forEach(node => node.remove());
+  const marks = Array.from(layer.children).filter(node => node instanceof SVGGraphicsElement);
+  for (const mark of marks) {
+    const { x, y, width, height } = mark.getBBox();
+    const halo = annotationElement(layer, "rect", {
+      class: "reader-annotation-focus",
+      x: x - 70, y: y - 70, width: width + 140, height: height + 140, rx: 65,
+    });
+    layer.prepend(halo);
+    halo.addEventListener("animationend", () => halo.remove(), { once: true });
+  }
 }
 
 function connectReaderAnnotations() {

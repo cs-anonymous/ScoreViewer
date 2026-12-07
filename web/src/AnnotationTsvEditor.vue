@@ -8,7 +8,7 @@ import { searchKeymap } from '@codemirror/search'
 import { annotationTsvLines } from './annotationTsv.js'
 
 const props = defineProps({ text: String, savedText: String, readonly: Boolean, selectedGroup: String, diff: Array })
-const emit = defineEmits(['change', 'select-group', 'save'])
+const emit = defineEmits(['change', 'select-group', 'locate-group'])
 const host = ref(null)
 const presentationChanged = StateEffect.define()
 const readOnly = new Compartment()
@@ -121,14 +121,23 @@ function createState(doc, readonly) {
   return EditorState.create({ doc, extensions: [
     readOnly.of(EditorState.readOnly.of(readonly)),
     lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), drawSelection(), history(),
-    EditorState.tabSize.of(4), EditorView.lineWrapping,
+    EditorState.tabSize.of(4),
     EditorView.contentAttributes.of({ 'aria-label': 'Annotation TSV', spellcheck: 'false' }),
     keymap.of([
-      { key: 'Mod-s', run: () => { emit('save'); return true }, preventDefault: true, stopPropagation: true },
+      { key: 'Mod-s', run: () => true, preventDefault: true, stopPropagation: true },
       { key: 'Tab', run: insertTab },
       ...searchKeymap, ...historyKeymap, ...defaultKeymap,
     ]),
     tsvPresentation,
+    EditorView.domEventHandlers({
+      dblclick(event, editor) {
+        const line = event.target.closest('.cm-line')
+        if (!line || event.target.closest('.annotation-tsv-color')) return
+        const number = editor.state.doc.lineAt(editor.posAtDOM(line)).number
+        const row = editor.plugin(tsvPresentation).rows[number - 1]
+        if (row?.group) emit('locate-group', row.group, row.kind === 'remove')
+      },
+    }),
     EditorView.updateListener.of(update => {
       if (update.docChanged && !reviewMode && !update.transactions.some(transaction => transaction.isUserEvent('annotation.sync'))) {
         emit('change', update.state.doc.toString())
@@ -191,8 +200,5 @@ defineExpose({ revealGroup })
 </script>
 
 <template>
-  <section class="annotation-tsv-section" :aria-label="diff ? 'Annotation TSV changes' : 'Annotation TSV editor'">
-    <h3>{{ diff ? 'TSV changes' : 'TSV editor' }}</h3>
-    <div ref="host" class="annotation-tsv-editor"></div>
-  </section>
+  <section ref="host" class="annotation-tsv-editor" :aria-label="diff ? 'Annotation TSV changes' : 'Annotation TSV editor'"></section>
 </template>

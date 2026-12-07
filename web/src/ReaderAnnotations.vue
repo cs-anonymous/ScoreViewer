@@ -1,7 +1,7 @@
 <script setup>
 import { submitOnEnter } from './agentContext.js'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { Download, Pencil, Upload } from '@lucide/vue'
+import { Pencil } from '@lucide/vue'
 import AnnotationTsvEditor from './AnnotationTsvEditor.vue'
 import { ANNOTATION_TYPES as types, beatNumber, byScoreOrder, formatAnnotationTsv as format, parseAnnotationTsv as parse, splitAnnotationGroup } from './annotationTsv.js'
 import { lineChanges } from './kernReview.js'
@@ -9,7 +9,7 @@ import { READER_DEFAULTS } from './panelSettings.js'
 
 const props = defineProps({
   score: Object, viewer: Object, rendered: Boolean, blocked: Boolean,
-  open: Boolean, currentPage: Number, composer: Object, review: Object, agentState: Object,
+  open: Boolean, currentPage: Number, settings: Object, composer: Object, review: Object, agentState: Object,
   font: String, size: Number, fingeringSize: Number,
 })
 const emit = defineEmits(['inspect-group', 'agent-run', 'agent-refresh', 'agent-stop', 'display-change'])
@@ -26,10 +26,12 @@ const fingeringSize = computed(() => fingeringSizes.includes(props.fingeringSize
 const layer = shallowRef(null)
 const groups = ref([])
 const raw = ref('')
+const savedTsv = ref('')
 const tsvEditor = ref(null)
 const loading = ref(false)
 const saving = ref(false)
 const problem = ref('')
+const saveProblem = ref('')
 const syntax = ref('')
 const message = ref('')
 const tool = ref('fingering')
@@ -76,16 +78,14 @@ const excluded = ref([])
 const removals = ref([])
 const draftRevision = ref(0)
 const reviewing = ref(false)
-const file = ref(null)
-const imported = ref(null)
-const useImported = ref([])
 let loadRequest
 let assistantRequest
+let saveTimer
 
 const endpoint = computed(() => props.score?.id && '/api/scores/' + encodeURIComponent(props.score.id) + '/annotations')
-const canSave = computed(() => Boolean(layer.value && layer.value.score_revision === props.score?.revision && props.rendered && !props.blocked && !saving.value))
-const canEdit = computed(() => canSave.value && !preview.value)
-const savedTsv = computed(() => layer.value ? format(layer.value, layer.value.groups) : '')
+const editable = computed(() => Boolean(layer.value && layer.value.score_revision === props.score?.revision && props.rendered && !props.blocked))
+const canSave = computed(() => editable.value && !saving.value)
+const canEdit = computed(() => editable.value && !preview.value && !reviewing.value)
 const isDirty = computed(() => Boolean(layer.value && raw.value !== savedTsv.value))
 const activeGroup = computed(() => groups.value.find(group => group.id === selectedGroup.value))
 const measures = computed(() => layer.value?.measures ?? [])
@@ -93,7 +93,8 @@ const pageCount = computed(() => layer.value?.page_count || 0)
 const validPages = computed(() => Number.isInteger(pageFrom.value) && Number.isInteger(pageThrough.value) &&
   pageFrom.value >= 1 && pageFrom.value <= pageThrough.value && pageThrough.value <= pageCount.value)
 const selectedNotes = computed(() => selection.value.filter(id => layer.value?.targets[id]?.kind === 'note'))
-const canSend = computed(() => Boolean(props.agentState?.id && props.agentState.available) && !proposing.value && canEdit.value && !syntax.value && !isDirty.value && tasks.value.length && validPages.value)
+const canSend = computed(() => Boolean(props.agentState?.id && props.agentState.available) && !proposing.value && canSave.value &&
+  canEdit.value && !syntax.value && !isDirty.value && tasks.value.length && validPages.value)
 const assistantProblem = ref('')
 const reviewProblem = ref('')
 const artifact = computed(() => props.agentState?.annotations)
@@ -106,7 +107,7 @@ const preview = computed(() => matchingLayer.value && !isDirty.value && !props.b
 const additions = computed(() => proposals.value.filter(group => !excluded.value.includes(group.id)))
 const changedIds = computed(() => new Set([...additions.value, ...removals.value.filter(group =>
   !excluded.value.includes(group.id))].map(group => group.id)))
-const previousGroups = computed(() => groups.value.filter(group => changedIds.value.has(group.id)))
+const previousGroups = computed(() => layer.value?.groups.filter(group => changedIds.value.has(group.id)) ?? [])
 const recolored = computed(() => {
   const proposed = new Map(additions.value.map(group => [group.id, group.color]))
   return new Map(previousGroups.value.filter(group => proposed.has(group.id) &&
@@ -121,7 +122,7 @@ const colorOnly = computed(() => {
 const proposedGroups = computed(() => {
   const pending = new Map(additions.value.map(group => [group.id, group]))
   const updated = []
-  for (const group of groups.value) {
+  for (const group of layer.value.groups) {
     if (!changedIds.value.has(group.id)) updated.push(group)
     else if (pending.has(group.id)) {
       updated.push(pending.get(group.id))
@@ -136,16 +137,17 @@ const proposedGroups = computed(() => {
 const shownGroups = computed(() => preview.value ? proposedGroups.value : groups.value)
 const filteredGroups = computed(() => shownGroups.value.filter(group => !filter.value || group.type === filter.value))
 const proposedTsv = computed(() => preview.value ? format(layer.value, proposedGroups.value) : raw.value)
-const tsvDiff = computed(() => preview.value ? lineChanges(raw.value, proposedTsv.value) : [])
+const reviewBase = computed(() => preview.value ? format(layer.value, layer.value.groups) : '')
+const tsvDiff = computed(() => preview.value ? lineChanges(reviewBase.value, proposedTsv.value) : [])
 const saveStatus = computed(() => {
   if (!layer.value || layer.value.score_revision !== props.score?.revision) return ''
-  return proposedTsv.value === savedTsv.value ? 'Saved' : 'Unsaved changes'
+  return isDirty.value || (preview.value && proposedTsv.value !== reviewBase.value) ? 'Unsaved changes' : 'Saved'
 })
 const reviewMessage = computed(() => {
   if (reviewProblem.value) return reviewProblem.value
   if (layer.value && !matchingLayer.value) return 'The saved score or annotations changed. Send a new request for this version.'
   if (props.blocked) return 'Finish reviewing the Kern changes or save your Kern draft to see the annotation changes.'
-  if (isDirty.value) return 'Save or discard your annotation draft to see the suggested changes.'
+  if (isDirty.value) return 'The annotation draft must finish saving before showing suggestions.'
   return ''
 })
 
@@ -210,19 +212,21 @@ async function load([id, revision], prior) {
   loadRequest = request
   layer.value = null
   raw.value = ''
+  savedTsv.value = ''
   groups.value = []
   selection.value = []
   proposals.value = []
   removals.value = []
   excluded.value = []
   selectedGroup.value = ''
-  imported.value = null
   loading.value = false
-  problem.value = syntax.value = message.value = assistantProblem.value = ''
+  problem.value = saveProblem.value = syntax.value = message.value = assistantProblem.value = ''
   if (!id || !revision) return
   loading.value = true
   const url = endpoint.value
   try {
+    await props.score.annotationSave
+    if (request.signal.aborted) return
     let skipped = []
     if (prior?.[0] === id && prior[1] !== revision && props.score.annotationMigration === prior[1]) {
       props.score.annotationMigration = null
@@ -234,12 +238,12 @@ async function load([id, revision], prior) {
     layer.value = result
     groups.value = result.groups
     draftRevision.value = result.revision
-    raw.value = format(result, result.groups)
+    raw.value = savedTsv.value = format(result, result.groups)
     pageFrom.value = Math.min(pageFrom.value || 1, result.page_count)
     pageThrough.value = Math.min(pageThrough.value || pageFrom.value, result.page_count)
     const draft = props.score.annotationDrafts?.[revision]
     if (draft) {
-      if (draft.revision !== result.revision) message.value = 'A newer saved layer exists. Export this draft or reload before saving.'
+      if (draft.revision !== result.revision) message.value = 'This draft is based on an older annotation revision.'
       draftRevision.value = draft.revision
       updateTsv(draft.text)
     } else if (Object.keys(props.score.annotationDrafts ?? {}).length) {
@@ -255,6 +259,8 @@ async function load([id, revision], prior) {
 
 watch([() => props.score?.id, () => props.score?.revision], load, { immediate: true })
 onBeforeUnmount(() => {
+  clearTimeout(saveTimer)
+  autosave()
   loadRequest?.abort()
   assistantRequest?.abort()
   props.viewer?.setAnnotations?.()
@@ -262,6 +268,7 @@ onBeforeUnmount(() => {
 
 function updateTsv(text) {
   raw.value = text
+  saveProblem.value = ''
   try {
     groups.value = parse(text, layer.value)
     syntax.value = ''
@@ -380,66 +387,70 @@ function repairPages() {
   }
 }
 
-function locate(group) {
-  void props.viewer?.locateAnnotation?.(group.items[0].target)?.catch(error => { problem.value = error.message })
-}
-
-async function save(batch = groups.value, acceptPreview = false) {
-  if (!(acceptPreview ? canSave.value : canEdit.value) || syntax.value) return false
-  saving.value = true
-  problem.value = ''
-  const url = endpoint.value, score = props.score, base = layer.value
+async function locateGroup(id, removed = false) {
+  const source = removed ? previousGroups.value : shownGroups.value
+  const group = source.find(group => group.id === id)
+  if (!group?.items.length) return
+  if (filter.value && filter.value !== group.type) filter.value = ''
+  visible.value = true
+  await nextTick()
   try {
-    const checked = parse(format(base, batch), base)
-    const result = await (await api(url, body('PUT', {
-      score_revision: base.score_revision, kern_sha256: base.kern_sha256, revision: draftRevision.value, groups: checked,
-    }))).json()
-    if (props.score !== score || base !== layer.value) return false
-    layer.value = { ...base, ...result }
-    draftRevision.value = result.revision
-    changeGroups(result.groups)
-    message.value = 'Annotations saved.'
-    return true
-  } catch (error) {
-    if (props.score === score && base === layer.value) problem.value = error.message
-    return false
-  } finally {
-    saving.value = false
-  }
-}
-
-function download() {
-  const url = URL.createObjectURL(new Blob([raw.value], { type: 'text/tab-separated-values;charset=utf-8' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = props.score.title.replace(/[\\/:*?"<>|]/g, '_') + '.annotations.tsv'
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
-async function importTsv(event) {
-  const source = event.target.files[0]
-  event.target.value = ''
-  if (!source || !canEdit.value || syntax.value) return
-  try {
-    const fileGroups = parse(await source.text(), layer.value)
-    const original = new Map(groups.value.map(group => [group.id, group]))
-    const content = group => format(layer.value, [{ ...group, updated_at: null }])
-    const changes = fileGroups.filter(group => !original.has(group.id) || content(original.get(group.id)) !== content(group))
-    imported.value = changes.length ? changes.map(group => ({ group, conflict: original.has(group.id) })) : null
-    useImported.value = changes.filter(group => !original.has(group.id)).map(group => group.id)
-    message.value = changes.length ? '' : 'This file has no new annotations.'
-    problem.value = ''
+    await props.viewer?.locateAnnotation?.(group.items[0].target, group.id, removed)
   } catch (error) {
     problem.value = error.message
   }
 }
 
-function applyImport() {
-  const merged = new Map(groups.value.map(group => [group.id, group]))
-  for (const { group } of imported.value) if (useImported.value.includes(group.id)) merged.set(group.id, group)
-  changeGroups([...merged.values()])
-  imported.value = null
+function autosave() {
+  if (canEdit.value && canSave.value && isDirty.value && !syntax.value && !saveProblem.value) void save(groups.value)
+}
+
+watch([raw, canEdit, canSave, isDirty, syntax, saveProblem], () => {
+  clearTimeout(saveTimer)
+  if (canEdit.value && canSave.value && isDirty.value && !syntax.value && !saveProblem.value) {
+    saveTimer = setTimeout(autosave, 650)
+  }
+})
+
+function save(batch, acceptPreview = false) {
+  const score = props.score
+  const pending = persist(batch, acceptPreview).finally(() => {
+    if (score.annotationSave === pending) delete score.annotationSave
+  })
+  score.annotationSave = pending
+  return pending
+}
+
+async function persist(batch, acceptPreview) {
+  const url = endpoint.value, score = props.score, base = layer.value, text = raw.value
+  const revision = draftRevision.value
+  saving.value = true
+  saveProblem.value = ''
+  try {
+    const checked = parse(format(base, batch), base)
+    const result = await (await api(url, body('PUT', {
+      score_revision: base.score_revision, kern_sha256: base.kern_sha256, revision, groups: checked,
+    }))).json()
+    if (props.score !== score || base !== layer.value) {
+      const draft = score.annotationDrafts?.[base.score_revision]
+      if (draft?.revision === revision) {
+        if (draft.text === text) delete score.annotationDrafts[base.score_revision]
+        else draft.revision = result.revision
+      }
+      return false
+    }
+    layer.value = { ...base, ...result }
+    draftRevision.value = result.revision
+    savedTsv.value = acceptPreview ? format(layer.value, result.groups) : text
+    if (acceptPreview) updateTsv(savedTsv.value)
+    else rememberDraft()
+    return true
+  } catch (error) {
+    if (props.score === score && base === layer.value) saveProblem.value = error.message
+    return false
+  } finally {
+    saving.value = false
+  }
 }
 
 async function openAssistant() {
@@ -495,7 +506,7 @@ async function suggest() {
 }
 
 async function decideProposals(apply) {
-  if (!artifact.value || reviewing.value || !endpoint.value || (apply && !preview.value)) return
+  if (!artifact.value || reviewing.value || !endpoint.value || (apply && (!preview.value || !canSave.value))) return
   const { id } = artifact.value
   const thread = props.agentState.id
   const url = endpoint.value.replace(/\/annotations$/, '/chat/suggestion')
@@ -503,7 +514,7 @@ async function decideProposals(apply) {
   reviewProblem.value = ''
   try {
     if (apply && !await save(proposedGroups.value, true)) {
-      if (artifact.value?.id === id) reviewProblem.value = problem.value
+      if (artifact.value?.id === id) reviewProblem.value = saveProblem.value
       return
     }
     await api(url, body('POST', { thread, id, operation: 'annotate' }))
@@ -525,18 +536,11 @@ function handleShortcut(event) {
     selection.value = []
     event.stopPropagation()
   }
-  if ((event.metaKey || event.ctrlKey) && event.code === 'KeyS') {
-    event.stopPropagation()
-    event.preventDefault()
-    void save()
-  }
 }
 
 function inspectProposal(group) {
-  filter.value = ''
-  visible.value = true
   void selectGroup(group.id)
-  locate(group)
+  void locateGroup(group.id, removals.value.includes(group))
 }
 
 defineExpose({ pick, selectGroup, openAssistant, saveStatus })
@@ -544,85 +548,20 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
 
 <template>
   <section v-show="open" class="annotation-panel" aria-label="Score annotations" @keydown="handleShortcut">
-    <div class="annotation-panel-heading">
-        <div class="annotation-actions">
-          <strong>Annotations</strong>
-          <span v-if="saveStatus" class="editor-save-label" :data-save-status="saveStatus">{{ saveStatus }}</span>
-        </div>
-      <div class="annotation-actions">
-        <button class="icon-button" type="button" title="Import TSV" aria-label="Import TSV" :disabled="!canEdit || Boolean(syntax)" @click="file.click()"><Upload :size="16" /></button>
-        <button class="icon-button" type="button" title="Download TSV" aria-label="Download TSV" :disabled="!layer" @click="download"><Download :size="16" /></button>
-        <button class="secondary" type="button" :disabled="!canEdit || !isDirty || Boolean(syntax)" @click="save()">Save annotations</button>
-      </div>
-      <input ref="file" hidden type="file" accept=".tsv,text/tab-separated-values" @change="importTsv" />
-    </div>
-    <p v-if="loading" role="status">Loading score addresses…</p>
-    <p v-else-if="!score.id">Save this score to My Library to add annotations.</p>
-    <p v-else-if="blocked">Save the score or close the Kern suggestion to edit annotations.</p>
-    <p v-if="problem" role="alert">{{ problem }} <button v-if="!layer" class="text-button" type="button" @click="load([score.id, score.revision])">Retry</button></p>
-    <p v-if="message" role="status">{{ message }}</p>
-    <div v-if="layer" class="annotation-editor">
-      <div class="annotation-settings">
-        <div class="annotation-controls" aria-label="Annotation display">
-          <label><input v-model="visible" type="checkbox" /> Show annotations</label>
-          <label>Filter <select v-model="filter"><option value="">All types</option><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
-          <label>Text font <select :value="textFont" @change="emit('display-change', { annotationFont: $event.target.value })">
-            <option v-for="(font, id) in textFonts" :key="id" :value="id">{{ font.label }}</option>
-          </select></label>
-          <label>Text size <select :value="textSize" @change="emit('display-change', { annotationSize: Number($event.target.value) })">
-            <option v-for="size in textSizes" :key="size" :value="size">{{ size }} px</option>
-          </select></label>
-          <label>Fingering size <select :value="fingeringSize" @change="emit('display-change', { fingeringSize: Number($event.target.value) })">
-            <option v-for="size in fingeringSizes" :key="size" :value="size">{{ size }} px</option>
-          </select></label>
-        </div>
-        <div v-if="imported" class="annotation-fields">
-          <strong>Review imported groups</strong>
-          <label v-for="item in imported" :key="item.group.id"><input v-model="useImported" type="checkbox" :value="item.group.id" /> {{ item.conflict ? 'Replace' : 'Add' }} {{ item.group.id }} · Page {{ item.group.page }}</label>
-          <div class="annotation-actions"><button class="primary" type="button" @click="applyImport">Import selected</button><button class="secondary" type="button" @click="imported = null">Cancel</button></div>
-        </div>
-        <section class="annotation-tools" aria-label="Annotation tools">
-          <h3><Pencil :size="14" /> Tools</h3>
-          <fieldset :disabled="!canEdit || Boolean(syntax)">
-            <div class="annotation-controls">
-              <label>Tool <select :value="tool" @change="setTool($event.target.value)"><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
-              <label>Group color <input v-model="color" type="color" /></label>
-              <label class="annotation-wide">Description <input v-model="description" maxlength="2000" /></label>
-              <template v-if="tool === 'fingering'">
-                <label>Hand <select v-model="hand"><option value="">Unspecified</option><option value="left">Left</option><option value="right">Right</option></select></label>
-                <label>Default finger <input v-model.number="digit" type="number" min="1" max="5" /></label>
-                <label v-for="id in selectedNotes" :key="id">{{ id }} <input v-model.number="notesDigits[id]" :aria-label="'Finger for ' + id" type="number" min="1" max="5" /></label>
-              </template>
-              <template v-else-if="tool === 'warning'">
-                <label><input v-model="circle" type="checkbox" /> Circle note</label>
-                <label>Accidental <select v-model="accidental"><option value="">None</option><option>♯</option><option>♭</option><option>♮</option></select></label>
-              </template>
-              <template v-else-if="tool === 'text'">
-                <label>Kind <select v-model="role"><option value="text">Text</option><option value="chord">Chord</option></select></label>
-                <label>Placement <select v-model="placement"><option value="above">Above</option><option value="below">Below</option></select></label>
-                <label>Target <select v-model="entryMode"><option value="selection">Selected notes</option><option value="beat">Measure and beat</option></select></label>
-                <label>Content <input v-model="label" maxlength="2000" placeholder="Use \n for a line break" /></label>
-                <template v-if="entryMode === 'beat'">
-                  <label>Measure <input v-model.number="from" type="number" min="1" :max="measures.length" /></label>
-                  <label>Staff <input v-model.number="staff" type="number" min="1" /></label>
-                  <label>Beat offset <input v-model="offset" placeholder="0 or 1/2" title="Offset in quarter notes" /></label>
-                </template>
-              </template>
-              <div class="annotation-actions annotation-wide">
-                <button v-if="tool === 'text' && entryMode === 'beat'" class="primary" type="button" @click="addGroup(true)">Add at beat</button>
-                <button v-else class="primary" type="button" title="Select notes on the score. Shift-click an annotated note to select it."
-                  :disabled="!selection.length" @click="addGroup()">Add group</button>
-                <button v-if="activeGroup?.type === tool && selection.length" class="secondary" type="button" @click="appendToGroup">Add to group</button>
-                <button v-if="selection.length" class="text-button" type="button" @click="selection = []">Clear selection</button>
-                <small v-if="selection.length" role="status">{{ selection.length }} selected</small>
-              </div>
-            </div>
-          </fieldset>
-        </section>
-      </div>
-
-      <AnnotationTsvEditor ref="tsvEditor" :text="proposedTsv" :saved-text="raw" :diff="preview ? tsvDiff : null" :readonly="!canEdit"
-        :selected-group="selectedGroup" @change="updateTsv" @select-group="selectedGroup = $event" @save="save()" />
+    <AnnotationTsvEditor v-if="layer" ref="tsvEditor" :text="proposedTsv" :saved-text="reviewBase"
+      :diff="preview ? tsvDiff : null" :readonly="!canEdit" :selected-group="selectedGroup"
+      @change="updateTsv" @select-group="selectedGroup = $event" @locate-group="locateGroup" />
+    <div v-if="loading || !score.id || blocked || problem || saveProblem || message || syntax" class="annotation-editor-status">
+      <p v-if="loading" role="status">Loading score addresses…</p>
+      <p v-else-if="!score.id">Save this score to My Library to add annotations.</p>
+      <p v-else-if="blocked">Save the score or close the Kern suggestion to edit annotations.</p>
+      <p v-if="problem" role="alert">{{ problem }}
+        <button v-if="!layer" class="text-button" type="button" @click="load([score.id, score.revision])">Retry</button>
+      </p>
+      <p v-if="saveProblem" role="alert">{{ saveProblem }}
+        <button v-if="canEdit && isDirty" class="text-button" type="button" @click="saveProblem = ''">Retry</button>
+      </p>
+      <p v-if="message" role="status">{{ message }}</p>
       <div v-if="syntax" role="alert">
         <p>{{ syntax }}</p>
         <button v-if="syntax.includes('belongs to page')" class="text-button" type="button" @click="repairPages">Split by page</button>
@@ -630,6 +569,61 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
       </div>
     </div>
   </section>
+  <Teleport v-if="settings" :to="settings">
+    <div class="annotation-settings">
+      <div class="annotation-controls" aria-label="Annotation display">
+        <label><input v-model="visible" type="checkbox" /> Show annotations</label>
+        <label>Filter <select v-model="filter"><option value="">All types</option><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
+        <label>Text font <select :value="textFont" @change="emit('display-change', { annotationFont: $event.target.value })">
+          <option v-for="(font, id) in textFonts" :key="id" :value="id">{{ font.label }}</option>
+        </select></label>
+        <label>Text size <select :value="textSize" @change="emit('display-change', { annotationSize: Number($event.target.value) })">
+          <option v-for="size in textSizes" :key="size" :value="size">{{ size }} px</option>
+        </select></label>
+        <label>Fingering size <select :value="fingeringSize" @change="emit('display-change', { fingeringSize: Number($event.target.value) })">
+          <option v-for="size in fingeringSizes" :key="size" :value="size">{{ size }} px</option>
+        </select></label>
+      </div>
+      <section v-if="layer" class="annotation-tools" aria-label="Annotation tools">
+        <h3><Pencil :size="14" /> Tools</h3>
+        <fieldset :disabled="!canEdit || Boolean(syntax)">
+          <div class="annotation-controls">
+            <label>Tool <select :value="tool" @change="setTool($event.target.value)"><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
+            <label>Group color <input v-model="color" type="color" /></label>
+            <label class="annotation-wide">Description <input v-model="description" maxlength="2000" /></label>
+            <template v-if="tool === 'fingering'">
+              <label>Hand <select v-model="hand"><option value="">Unspecified</option><option value="left">Left</option><option value="right">Right</option></select></label>
+              <label>Default finger <input v-model.number="digit" type="number" min="1" max="5" /></label>
+              <label v-for="id in selectedNotes" :key="id">{{ id }} <input v-model.number="notesDigits[id]" :aria-label="'Finger for ' + id" type="number" min="1" max="5" /></label>
+            </template>
+            <template v-else-if="tool === 'warning'">
+              <label><input v-model="circle" type="checkbox" /> Circle note</label>
+              <label>Accidental <select v-model="accidental"><option value="">None</option><option>♯</option><option>♭</option><option>♮</option></select></label>
+            </template>
+            <template v-else-if="tool === 'text'">
+              <label>Kind <select v-model="role"><option value="text">Text</option><option value="chord">Chord</option></select></label>
+              <label>Placement <select v-model="placement"><option value="above">Above</option><option value="below">Below</option></select></label>
+              <label>Target <select v-model="entryMode"><option value="selection">Selected notes</option><option value="beat">Measure and beat</option></select></label>
+              <label>Content <input v-model="label" maxlength="2000" placeholder="Use \n for a line break" /></label>
+              <template v-if="entryMode === 'beat'">
+                <label>Measure <input v-model.number="from" type="number" min="1" :max="measures.length" /></label>
+                <label>Staff <input v-model.number="staff" type="number" min="1" /></label>
+                <label>Beat offset <input v-model="offset" placeholder="0 or 1/2" title="Offset in quarter notes" /></label>
+              </template>
+            </template>
+            <div class="annotation-actions annotation-wide">
+              <button v-if="tool === 'text' && entryMode === 'beat'" class="primary" type="button" @click="addGroup(true)">Add at beat</button>
+              <button v-else class="primary" type="button" title="Select notes on the score. Shift-click an annotated note to select it."
+                :disabled="!selection.length" @click="addGroup()">Add group</button>
+              <button v-if="activeGroup?.type === tool && selection.length" class="secondary" type="button" @click="appendToGroup">Add to group</button>
+              <button v-if="selection.length" class="text-button" type="button" @click="selection = []">Clear selection</button>
+              <small v-if="selection.length" role="status">{{ selection.length }} selected</small>
+            </div>
+          </div>
+        </fieldset>
+      </section>
+    </div>
+  </Teleport>
   <Teleport v-if="composer" :to="composer">
     <form class="annotation-composer" aria-label="Generate annotations" @submit.prevent="suggest">
       <p v-if="!score.id">Save this score to My Library to generate annotations.</p>
@@ -658,7 +652,7 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
         <label>Instructions <textarea v-model="instructions" @keydown.enter="submitOnEnter" maxlength="4000" rows="3" /></label>
         <button v-if="customInstructions !== null" class="text-button" type="button" @click="customInstructions = null">Reset prompt</button>
       </fieldset>
-      <p v-if="isDirty">Save the annotation draft before generating.</p>
+      <p v-if="isDirty">Finish editing the annotation draft before generating.</p>
       <p v-if="assistantProblem" role="alert">{{ assistantProblem }}</p>
       <div class="annotation-actions">
         <button class="primary" type="submit" :disabled="!canSend || Boolean(progress)">Send</button>

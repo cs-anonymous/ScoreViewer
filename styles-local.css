@@ -242,6 +242,18 @@ body.scoreviewer-embedded,
 .scoreviewer-page.has-reader-annotations svg.definition-scale { overflow: visible; }
 .reader-annotations > g > :is(text, rect, path, ellipse, circle) { pointer-events: visiblePainted; }
 .reader-annotations > .reader-annotation-selection > * { pointer-events: none; }
+.reader-annotations > .reader-annotation-group > .reader-annotation-focus {
+	pointer-events: none;
+	fill: #f1b321;
+	fill-opacity: .33;
+	stroke: #bd7900;
+	stroke-width: 20;
+	animation: reader-annotation-focus 1.6s ease-out both;
+}
+@keyframes reader-annotation-focus {
+	0%, 68% { opacity: 1; }
+	100% { opacity: 0; }
+}
 .reader-annotation-preview { opacity: .72; }
 .scoreviewer-annotation-editing #output :is(.note, .chord, .rest, .reader-annotation-group) { cursor: pointer; }
 .reader-annotation-drag {
