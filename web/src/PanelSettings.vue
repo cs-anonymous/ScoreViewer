@@ -11,7 +11,7 @@ const emit = defineEmits(['change'])
 const reader = computed(() => ({ ...READER_DEFAULTS, ...props.settings }))
 const layout = computed(() => props.settings.layout === 'line' ? 'line' : 'pages')
 const view = computed(() => cameraView(props.settings))
-const collection = computed(() => LIBRARY_COLLECTIONS.find(item => item.id === props.settings.collection)?.id ?? 'full')
+const collection = computed(() => LIBRARY_COLLECTIONS.find(item => item.id === props.settings.collection)?.id ?? 'public')
 const historyFilter = computed(() => OMR_HISTORY_OPTIONS.find(item => item.id === props.settings.historyFilter)?.id ?? 'all')
 
 function change(patch) {

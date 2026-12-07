@@ -28,6 +28,7 @@ from . import history
 from .annotation_assistant import ProposalRequest, assistant_scope, propose
 from .annotations import AnnotationMigration, AnnotationStore, AnnotationWrite, migrate_groups, score_index, validate_groups
 from .inspire import InspireJobs, configuration as inspire_configuration, saved_alignment, saved_performances
+from .library_catalog import catalog_works, format_coverage
 from .omr import OmrJobs
 from .omr_chat import ChatRequest, Context, ConversationTitle, NewConversation, ReviewDecision
 from .recordings import catalog_sources, recordings_for
@@ -316,7 +317,7 @@ def list_scores(request: Request):
 
 def library_metadata(owner):
     scores = list(read_only_scores())
-    if MANAGED.is_dir():
+    if owner is not None and MANAGED.is_dir():
         for path in MANAGED.iterdir():
             if path.is_dir() and re.fullmatch(r'[0-9a-f]{32}', path.name):
                 try:
@@ -344,6 +345,16 @@ def library_metadata(owner):
             summaries.append(score.summary(notation, tags))
     return sorted(summaries, key=lambda item: (item['style'].casefold(), item['composer'].casefold(),
                                                item['title'].casefold(), item['id']))
+
+
+@app.get('/api/library')
+def list_library_works(request: Request):
+    return catalog_works(library_metadata(accounts.owner(request)))
+
+
+@app.get('/api/library/coverage')
+def library_coverage():
+    return format_coverage(catalog_works(library_metadata(None)))
 
 
 @app.get('/api/scores/{key}')
@@ -513,7 +524,7 @@ def reader_chat_state(key: str, request: Request, thread: str | None = None, loc
 def workspace_chat_context(workspace, request):
     owner = accounts.owner(request)
     if workspace == 'library':
-        return Context(owner, 'library', title='Library', catalog=lambda: library_metadata(owner))
+        return Context(owner, 'library', title='Library', catalog=lambda: catalog_works(library_metadata(owner)))
     if workspace not in {'general', 'home', 'account', 'omr', 'reader', 'melody'}:
         raise HTTPException(404, 'Workspace not found.')
     return Context(owner, 'general')

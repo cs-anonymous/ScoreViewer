@@ -25,9 +25,9 @@ Scroll while paused or drag the bottom timeline to update the playback time and 
 
 The recording catalog reads the original performance files from the local PianoCoRe and ASAP datasets. Set `SCOREVIEWER_CATALOG` to the score-source CSV and `SCOREVIEWER_PIANOCORE_DIR` or `SCOREVIEWER_ASAP_DIR` to point to another dataset installation. The catalogue retains the source linkage when a library score is saved as a personal copy.
 
-The library at `/library` displays folder trees for full scores, compact scores and saved copies. Tags can be filtered in the library and edited from an open score. They are stored in a `!!!LAB:` record as comma-separated labels. The catalogue shows style and format as default tags for source scores that lack labels.
+The library at `/library` has **Public Library** and **My Library**. Public works use the same relative path to match their Kern and Transcoda files. Each work appears once and opens in Kern by default when both formats are available. The format selector opens the corresponding source file. `/api/library/coverage` lists public works missing either format. Tags can be filtered in the library and edited from an open score. They are stored in a `!!!LAB:` record as comma-separated labels.
 
-Use **Save to library** to make editable copies. The app writes them under `data/scores/`. Set `SCOREVIEWER_DATA_DIR` to change that directory. The library discovers the adjacent Transcoda output directories when available. Set either environment variable below to index a different collection.
+Use **Save to library** to make editable copies. The app writes them under `data/scores/`. Set `SCOREVIEWER_DATA_DIR` to change that directory. The library discovers the adjacent Transcoda output directories when available. The environment variables below configure the two public format roots.
 
 ```sh
 SCOREVIEWER_LIBRARY_DIR=../transcoda/outputs/kern-with-layout \

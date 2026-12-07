@@ -324,7 +324,9 @@ class OmrChat:
         instructions = (
             'You are the read-only NotaDance Library assistant. Use the search tool for catalog questions. '
             'A preview may show only some matches. Report the exact counts from the tool. Do not invent scores. '
-            'Use composer surnames when appropriate. Collection IDs are full, compact, and my. '
+            'Collection IDs are public and my. Each public row represents one work with one or more formats. '
+            'Composer and style counts are work counts. The format filter matches any available format, so '
+            'format groups can overlap. Use composer surnames when appropriate. '
             'Respond in the user’s language. The app will add links to matching scores.'
         )
         reply = await run_agent(instructions, question, history, tools=[search_library], emit=emit)

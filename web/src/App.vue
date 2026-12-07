@@ -41,6 +41,8 @@ const assistantDock = ref(null)
 const scoreAssistant = ref(null)
 const assistantOpen = ref(false)
 const assistantExpanded = ref(false)
+const assistantWidth = ref(25)
+const assistantDragging = ref(false)
 const assistantThread = ref(null)
 const scoreAgentState = ref(null)
 const assistantPage = ref(1)
@@ -401,6 +403,25 @@ function toggleAssistant(open = !assistantOpen.value) {
   }
 }
 
+function startAssistantResize(event) {
+  if (event.button !== 0) return
+  event.currentTarget.setPointerCapture(event.pointerId)
+  assistantDragging.value = true
+}
+
+function resizeAssistant(event) {
+  if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+  const bounds = event.currentTarget.parentElement.getBoundingClientRect()
+  assistantWidth.value = Math.max(20, Math.min(60, (bounds.right - event.clientX) / bounds.width * 100))
+}
+
+function resizeAssistantWithKeyboard(event) {
+  const widths = { ArrowLeft: assistantWidth.value + 3, ArrowRight: assistantWidth.value - 3, Home: 20, End: 60 }
+  if (!Object.hasOwn(widths, event.key)) return
+  event.preventDefault()
+  assistantWidth.value = Math.max(20, Math.min(60, widths[event.key]))
+}
+
 function selectAgentThread(id, replace = false) {
   const path = id ? '/agent/' + encodeURIComponent(id) : '/agent'
   if (replace) {
@@ -538,14 +559,7 @@ function fullscreenChanged() {
 
 async function openOmrScore(id) {
   if (omr.value?.canLeave?.() === false) return
-  if (!scores.value.some(score => score.id === id)) {
-    try {
-      scores.value.push(await api('/scores/' + encodeURIComponent(id)))
-    } catch (error) {
-      problem.value = error.message
-      return
-    }
-  }
+  if (/^[0-9a-f]{32}$/.test(id) && !scores.value.some(score => score.id === id)) void loadLibrary()
   navigate('/reader', true)
   await openScore(id)
 }
@@ -630,7 +644,7 @@ async function loadLibrary() {
   libraryRequest = request
   loadingLibrary.value = true
   try {
-    const result = await api('/scores', { signal: request.signal })
+    const result = await api('/library', { signal: request.signal })
     if (!request.signal.aborted) scores.value = result
   } catch (error) {
     if (!request.signal.aborted) problem.value = error.message
@@ -1313,7 +1327,8 @@ onBeforeUnmount(() => {
       <button type="button" class="icon-button" title="Dismiss message" aria-label="Dismiss message" @click="problem = ''; feedback = ''"><X :size="17" /></button>
     </div>
 
-    <div class="workspace-grid" :class="{ 'assistant-layout': !agentRoute && assistantOpen, 'assistant-expanded': !agentRoute && assistantExpanded }">
+    <div class="workspace-grid" :class="{ 'assistant-layout': !agentRoute && assistantOpen, 'assistant-expanded': !agentRoute && assistantExpanded, 'assistant-resizing': assistantDragging }"
+      :style="{ '--assistant-width': assistantWidth + '%' }">
     <div class="workspace-content">
     <HomePage v-if="route === '/'" :user="account" :change-session="homeSession"
       @enter="navigate('/reader')" />
@@ -1413,6 +1428,10 @@ onBeforeUnmount(() => {
     </main>
 
     </div>
+    <div v-if="!agentRoute && assistantOpen && !assistantExpanded" class="assistant-divider" role="separator"
+      tabindex="0" aria-label="Resize MuseAgent" aria-orientation="vertical" aria-valuemin="20" aria-valuemax="60"
+      :aria-valuenow="Math.round(assistantWidth)" @keydown="resizeAssistantWithKeyboard"
+      @pointerdown="startAssistantResize" @pointermove="resizeAssistant" @lostpointercapture="assistantDragging = false"></div>
     <div v-show="!agentRoute && assistantOpen" ref="assistantDock" class="assistant-dock"></div>
     </div>
 

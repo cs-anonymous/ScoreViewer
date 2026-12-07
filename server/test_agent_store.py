@@ -5,7 +5,7 @@ from unittest import TestCase
 
 from fastapi import HTTPException
 
-from .agent_store import thread_summary
+from .agent_store import automatic_heading, thread_summary
 from .omr import OmrJobs
 
 
@@ -80,3 +80,8 @@ class AgentStoreTests(TestCase):
         with self.assertRaises(HTTPException) as deleted:
             self.store.events('alice', 'sample-run', 0)
         self.assertEqual(deleted.exception.status_code, 404)
+
+    def test_automatic_heading_uses_a_short_phrase(self):
+        self.assertEqual(automatic_heading('Could you analyze the form of this piece?'), 'Could you analyze the form of…')
+        self.assertEqual(automatic_heading('请分析乐曲结构。再看结尾。'), '请分析乐曲结构…')
+        self.assertEqual(automatic_heading('Pages 2–3 · Generate annotations\nAdd fingering.'), 'Pages 2–3 · Annotations')

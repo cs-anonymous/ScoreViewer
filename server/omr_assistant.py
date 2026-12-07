@@ -174,6 +174,8 @@ def annotation_context(groups):
 
 def catalog_results(catalog, query):
     def values(row, field):
+        if field == 'format' and 'formats' in row:
+            return tuple(variant['format'] for variant in row['formats'])
         value = row[field]
         return value if isinstance(value, (list, tuple)) else (value,)
 

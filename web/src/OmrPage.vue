@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, CodeXml, Download,
-  FileMusic, History, Image, Music2, Play, RotateCcw, Square, UploadCloud, ZoomIn,
+  FileMusic, History, Image, Play, RotateCcw, Save, Square, UploadCloud, ZoomIn,
 } from '@lucide/vue'
 import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
 import AssistantChat from './AssistantChat.vue'
@@ -102,6 +102,7 @@ const validExportRange = computed(() => {
     task.value.pages.slice(start - 1, end).every(item => item.status === 'ready' && !drafts.value.has(item.number))
 })
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const playbackLabel = computed(() => audio.state.loading ? 'Cancel playback' : audio.state.playing ? 'Stop playback' : 'Play page')
 const pagePosition = ref(0)
 const scoreDuration = ref(0)
 let timelineVersion = 0
@@ -858,22 +859,30 @@ onBeforeUnmount(() => {
           </section>
 
           <section class="omr-pane omr-output-pane" :style="{ '--omr-kern-width': kernWidth + '%' }"
-            aria-labelledby="omr-result-heading">
-            <header class="omr-paired-headings">
-              <div v-if="kernWidth" class="omr-pane-heading omr-kern-heading"><h2><CodeXml :size="16" /> Kern</h2></div>
-              <div class="omr-pane-heading omr-render-heading">
-                <h2 id="omr-result-heading"><Music2 :size="16" /> Rendered score</h2>
-                <div class="omr-render-actions">
-                  <button v-if="!kernWidth" type="button" class="text-button" @click="kernWidth = defaultKernWidth">Show Kern</button>
-                  <button type="button" class="secondary" :disabled="!renderable" @click="togglePagePlayback">
-                    <Square v-if="audio.state.loading || audio.state.playing" :size="14" />
-                    <Play v-else :size="14" />
-                    {{ audio.state.loading ? 'Cancel' : audio.state.playing ? 'Stop' : 'Play page' }}
-                  </button>
-                  <PlaybackSpeed :rate="rate" @rate="emit('rate', $event)" />
-                </div>
+            aria-label="Rendered score">
+            <header class="omr-pane-heading omr-render-heading">
+              <div v-if="page" class="omr-page-actions" aria-label="Page editing actions">
+                <button type="button" class="icon-button" aria-label="Restore saved page" title="Restore saved page"
+                  :disabled="!dirty || Boolean(pendingAction || agentPreview) || !previewReady" @click="restoreSavedPage"><RotateCcw :size="16" /></button>
+                <button type="button" class="icon-button" aria-label="Save draft" title="Save draft"
+                  :disabled="(!dirty && !reviewable) || Boolean(pendingAction || agentPreview)" @click="savePage(false)"><Save :size="16" /></button>
+                <button type="button" class="icon-button" aria-label="Mark reviewed" title="Mark reviewed" :aria-pressed="reviewed"
+                  :disabled="!reviewable || (reviewed && !dirty) || Boolean(pendingAction || agentPreview)" @click="savePage(true)"><Check :size="17" /></button>
+              </div>
+              <div class="omr-render-actions">
+                <button type="button" class="icon-button" title="Kern editor" aria-label="Kern editor" :aria-pressed="Boolean(kernWidth)"
+                  @click="kernWidth = kernWidth ? 0 : defaultKernWidth"><CodeXml :size="16" /></button>
+                <button type="button" class="icon-button" :disabled="!renderable" :title="playbackLabel" :aria-label="playbackLabel" @click="togglePagePlayback">
+                  <Square v-if="audio.state.loading || audio.state.playing" :size="15" />
+                  <Play v-else :size="15" />
+                </button>
+                <PlaybackSpeed :rate="rate" @rate="emit('rate', $event)" />
               </div>
             </header>
+            <div v-if="pageProblem || dirty || saved" class="omr-save-message" aria-live="polite">
+              <p v-if="pageProblem" class="omr-problem">{{ pageProblem }}</p>
+              <span v-else>{{ dirty ? 'Unsaved changes' : saved }}</span>
+            </div>
             <PlaybackTimeline v-if="page" inline :position="pagePosition" :duration="pageDuration" :rate="rate" @seek="seekPage" />
             <p v-if="summary?.error" class="omr-pane-notice">{{ summary.error }}</p>
             <p v-if="page?.generated?.startsWith('!! Transcoda stopped before completing this page.')" class="omr-pane-notice">
@@ -894,20 +903,6 @@ onBeforeUnmount(() => {
                 <button v-if="pageProblem" type="button" class="text-button" @click="getPage">Reload page result</button>
               </div>
             </div>
-            <footer v-if="page || pageProblem" class="omr-pane-footer">
-              <div class="omr-save-message" aria-live="polite">
-                <p v-if="pageProblem" class="omr-problem">{{ pageProblem }}</p>
-                <span v-else-if="dirty">Unsaved changes</span>
-                <span v-else-if="saved">{{ saved }}</span>
-                <span v-else-if="reviewed"><Check :size="15" /> Reviewed</span>
-              </div>
-              <div v-if="page" class="omr-tools">
-                <button v-if="dirty" type="button" class="icon-button" aria-label="Restore saved page" title="Restore saved page"
-                  :disabled="Boolean(pendingAction || agentPreview) || !previewReady" @click="restoreSavedPage"><RotateCcw :size="16" /></button>
-                <button type="button" class="secondary" :disabled="(!dirty && !reviewable) || Boolean(pendingAction || agentPreview)" @click="savePage(false)">Save draft</button>
-                <button type="button" class="primary" :disabled="!reviewable || (reviewed && !dirty) || Boolean(pendingAction || agentPreview)" @click="savePage(true)"><Check :size="15" /> Mark reviewed</button>
-              </div>
-            </footer>
           </section>
         </div>
         <AssistantChat ref="assistant" :key="taskId" :endpoint="pageUrl + '/chat'" :guidance="projectTitle(task)" :page-number="selectedPage" :total-pages="task.total_pages"
@@ -949,7 +944,7 @@ onBeforeUnmount(() => {
 .omr-home-grid {
   display: grid; grid-template-columns: minmax(230px, 1fr) minmax(0, 2fr); align-items: start; gap: 1.1rem;
 }
-.omr-upload, .omr-history, .omr-pane {
+.omr-upload, .omr-history, .omr-comparison {
   background: white; border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
 }
 .omr-upload {
@@ -1018,7 +1013,8 @@ onBeforeUnmount(() => {
 .omr-page[data-page-color="changed"] i { background: #e3a800; }
 .omr-page[data-page-color="reviewed"] i { background: #28855c; }
 
-.omr-comparison { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: .78rem; }
+.omr-comparison { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.omr-output-pane { border-left: 1px solid var(--line); }
 .omr-pane { min-width: 0; display: flex; flex-direction: column; }
 .omr-pane-heading {
   display: flex; gap: .5rem; justify-content: space-between; align-items: center; min-height: 44px;
@@ -1031,11 +1027,9 @@ onBeforeUnmount(() => {
 .omr-original { overflow: auto; background: #f0f3f7; }
 .omr-original img { display: block; min-width: 0; width: 100%; height: auto; margin: 0 auto; }
 .omr-original.expanded img { width: auto; }
-.omr-paired-headings { display: grid; grid-template-columns: var(--omr-kern-width) minmax(0, 1fr); }
-.omr-kern-heading { overflow: hidden; border-right: 1px solid var(--line); }
-.omr-render-heading { grid-column: 2; flex-wrap: wrap; }
-.omr-render-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
-.omr-render-actions .secondary { min-height: 30px; padding: .2rem .45rem; font-size: .75rem; }
+.omr-render-heading { flex-wrap: wrap; gap: .2rem; }
+.omr-page-actions, .omr-render-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .16rem; }
+.omr-render-actions { margin-left: auto; }
 .omr-kern-divider {
   position: absolute; z-index: 1; top: 0; bottom: 0; left: var(--omr-kern-width); width: 10px;
   transform: translateX(-50%); cursor: col-resize; touch-action: none; user-select: none;
@@ -1045,9 +1039,7 @@ onBeforeUnmount(() => {
 .omr-result iframe { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; }
 .omr-result-empty { position: absolute; inset: 0; display: grid; place-content: center; gap: .4rem; text-align: center; color: var(--muted); font-size: .85rem; background: #fbfcfe; }
 .omr-pane-notice { background: #fff4e3; color: #784921; padding: .42rem .62rem; font-size: .78rem; overflow-wrap: anywhere; }
-.omr-pane-footer { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .4rem .48rem; border-top: 1px solid var(--line); }
-.omr-save-message { color: var(--muted); font-size: .77rem; }
-.omr-save-message span { display: inline-flex; align-items: center; gap: .23rem; }
+.omr-save-message { color: var(--muted); font-size: .77rem; padding: .3rem .62rem; border-bottom: 1px solid var(--line); }
 @media (max-width: 860px) {
   .omr-review-heading { align-items: flex-start; flex-direction: column; }
 }
@@ -1056,6 +1048,6 @@ onBeforeUnmount(() => {
   .omr-pane-body { height: min(58dvh, 31rem); }
   .omr-task-link { padding-inline: .55rem; gap: .4rem; }
   .omr-task-chevron { display: none; }
-  .omr-pane-footer { flex-wrap: wrap; }
+  .omr-output-pane { border-left: 0; border-top: 1px solid var(--line); }
 }
 </style>

@@ -13,15 +13,17 @@ const props = defineProps({
 })
 defineEmits(['open', 'import', 'delete'])
 
-const defaultCollection = computed(() => collections.find(item => item.id === props.settings?.collection)?.id ?? 'full')
+const defaultCollection = computed(() => collections.find(item => item.id === props.settings?.collection)?.id ?? 'public')
 const expandFolders = computed(() => props.settings?.expandFolders === true)
 const collection = ref(defaultCollection.value)
 const query = ref('')
+const selectedFormats = ref({})
+const formatLabels = { kern: 'Kern', transcoda: 'Transcoda' }
 const tags = ref([])
 const expanded = ref(new Set())
 const name = computed(() => collections.find(item => item.id === collection.value).name)
 const counts = computed(() => {
-  const result = { full: 0, compact: 0, my: 0 }
+  const result = { public: 0, my: 0 }
   for (const score of props.scores) result[score.collection]++
   return result
 })
@@ -67,11 +69,13 @@ const tree = computed(() => {
       node.count++
       branch = node.children
     })
-    branch.push({ id: score.id, score })
+    branch.push({ id: score.work_id || score.id, score })
   }
   return root
 })
 const opened = computed(() => new Set(props.tabs.map(tab => tab.id)))
+const scoreId = score => selectedFormats.value[score.work_id] || score.id
+const isOpen = score => score.formats?.some(variant => opened.value.has(variant.id)) ?? opened.value.has(score.id)
 const filtering = computed(() => Boolean(query.value.trim() || tags.value.length))
 
 watch(filtered, () => {
@@ -79,7 +83,7 @@ watch(filtered, () => {
 })
 watch(defaultCollection, choose)
 watch([expandFolders, () => props.loading], ([expand, loading]) => {
-  if (!loading) expanded.value = expand ? new Set(folderIds.value) : new Set()
+  if (!loading) expanded.value = expand || (filtering.value && filtered.value.length <= 250) ? new Set(folderIds.value) : new Set()
 }, { immediate: true })
 
 function choose(id) {
@@ -131,14 +135,19 @@ function toggleTag(key) {
         <TreeList v-if="tree.length" :nodes="tree" :expanded="expanded" @toggle="toggleFolder">
           <template #file="{ node: { score } }">
             <div class="library-file-row">
-            <button class="tree-row file-row" type="button" @click="$emit('open', score.id)">
+            <button class="tree-row file-row" type="button" @click="$emit('open', scoreId(score))">
               <FileMusic :size="17" />
               <span class="tree-title">{{ score.title }}</span>
               <span v-if="score.tags.length" class="tree-tags" :title="score.tags.join(', ')">
                 {{ score.tags.join(' · ') }}
               </span>
-              <span v-if="opened.has(score.id)" class="opened-marker" aria-label="Open in reader" title="Open in reader"></span>
+              <span v-if="isOpen(score)" class="opened-marker" aria-label="Open in reader" title="Open in reader"></span>
             </button>
+            <select v-if="score.formats?.length > 1" class="library-format" :value="scoreId(score)"
+              :aria-label="'Format for ' + score.title" @change="selectedFormats[score.work_id] = $event.target.value">
+              <option v-for="variant in score.formats" :key="variant.id" :value="variant.id">{{ formatLabels[variant.format] }}</option>
+            </select>
+            <small v-else-if="score.formats" class="library-format">{{ formatLabels[score.format] }}</small>
             <button v-if="score.writable" type="button" class="icon-button agent-delete"
               :title="'Delete ' + score.title" :aria-label="'Delete ' + score.title" :disabled="busy"
               @click="$emit('delete', score)"><Trash2 :size="16" /></button>

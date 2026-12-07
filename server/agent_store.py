@@ -18,16 +18,27 @@ THREAD_DETAILS = """t.*, (SELECT text FROM agent_messages m WHERE m.thread=t.id 
 LEGACY_TITLES = {'Score conversation', 'OMR conversation', 'Library conversation', 'General conversation', 'Local score'}
 
 
+def automatic_heading(prompt):
+    first_line = prompt.strip().partition('\n')[0]
+    if first_line.startswith(('Page ', 'Pages ')) and ' · Generate annotations' in first_line:
+        return first_line.replace(' · Generate annotations', ' · Annotations')
+    text = ' '.join(prompt.split()).rstrip('.?!。！？…')
+    clause = re.split(r'[。！？；;]|[!?](?=\s|$)|\.(?=\s|$)', text, maxsplit=1)[0].strip()
+    if not clause:
+        return 'New conversation'
+    if re.search(r'[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]', clause):
+        title = clause[:16]
+    else:
+        title = ' '.join(clause.split()[:6])[:44]
+    title = title.rstrip(' ,，、:：')
+    return title + ('…' if title != text else '')
+
+
 def thread_summary(thread, context_title=None, *, context_available=True):
     title = thread['title']
     automatic = thread['automatic_title']
     if automatic or (automatic is None and (title in LEGACY_TITLES or title == context_title)):
-        prompt = thread['first_prompt'] or ''
-        if prompt.startswith(('Page ', 'Pages ')) and ' · Generate annotations' in prompt.partition('\n')[0]:
-            title = prompt.partition('\n')[0].replace(' · Generate annotations', ' · Annotations')
-        else:
-            title = ' '.join(prompt.split())
-        title = (title[:68].rstrip() + '…' if len(title) > 68 else title) or 'New conversation'
+        title = automatic_heading(thread['first_prompt'] or '')
     return {key: thread[key] for key in ('id', 'scope', 'resource', 'created_at', 'updated_at')} | {
         'title': title, 'context_title': context_title, 'context_available': context_available,
         'context_page': thread['context_page'],

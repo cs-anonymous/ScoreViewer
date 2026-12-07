@@ -344,7 +344,12 @@ dialog p[role=alert] { color: #853b20; }
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; position: relative; }
 .workspace-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .agent-app { height: 100dvh; min-height: 0; overflow: hidden; }
-.assistant-layout { grid-template-columns: minmax(0, 3fr) minmax(18rem, 1fr); }
+.assistant-layout { --assistant-panel: clamp(18rem, var(--assistant-width), 60%); grid-template-columns: minmax(0, 1fr) var(--assistant-panel); }
+.assistant-divider { position: absolute; z-index: 4; inset: 0 calc(var(--assistant-panel) - 4px) 0 auto; width: 8px;
+  cursor: col-resize; touch-action: none; }
+.assistant-divider:hover, .assistant-divider:focus-visible, .assistant-resizing .assistant-divider { background: #2873d34a; }
+.assistant-resizing { cursor: col-resize; user-select: none; }
+.assistant-resizing iframe { pointer-events: none; }
 .assistant-dock { min-width: 0; min-height: 0; align-self: start; position: sticky; top: 0; height: calc(100dvh - var(--header-height)); border-left: 1px solid var(--line); }
 .reader-app .assistant-dock { height: 100%; }
 .assistant-expanded { grid-template-columns: minmax(0, 1fr); }
@@ -352,6 +357,7 @@ dialog p[role=alert] { color: #853b20; }
 .assistant-expanded > .assistant-dock { border-left: 0; }
 @media (max-width: 760px) {
   .assistant-layout { grid-template-columns: minmax(0, 1fr); }
+  .assistant-divider { display: none; }
   .assistant-layout > .workspace-content { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
   .assistant-layout > .assistant-dock { border-left: 0; }
 }
@@ -359,3 +365,6 @@ dialog p[role=alert] { color: #853b20; }
 .library-file-row { display: flex; align-items: center; gap: .25rem; }
 .library-file-row .file-row { min-width: 0; }
 .agent-delete:hover { color: #a33d35; background: #fff0ed; }
+
+.library-format { flex: 0 0 auto; font-size: .75rem; color: var(--muted); margin-right: .35rem; }
+select.library-format { border: 1px solid var(--line); border-radius: 5px; padding: .25rem; background: white; }
