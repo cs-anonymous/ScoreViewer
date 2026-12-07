@@ -1368,6 +1368,7 @@ onBeforeUnmount(() => {
         <ReaderAnnotations v-if="current && !melodyRoute" :key="current.key" ref="annotationEditor"
           :score="current" :viewer="ready ? bridge() : null" :rendered="rendered" :current-page="page"
           :open="annotationsPane" :composer="annotationComposer" :review="annotationReview"
+          :font="preferences.annotationFont" :size="preferences.annotationSize" @display-change="setReader"
           :blocked="current.dirty || Boolean(current.agentPreview)" :agent-state="scoreAgentState"
           @agent-run="trackAnnotationRun" @agent-refresh="scoreAssistant?.readState()"
           @agent-stop="scoreAssistant?.stop()" @inspect-group="openAnnotations" />

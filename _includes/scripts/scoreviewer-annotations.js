@@ -1,9 +1,13 @@
 // Reader annotations use the engraving's source IDs and SVG coordinate space.
-const readerAnnotationView = { groups: [], selected: [], targets: {}, tool: "", editing: false };
+const readerAnnotationDefaults = {
+  groups: [], selected: [], targets: {}, tool: "", editing: false,
+  textFont: "system-ui, sans-serif", textSize: 14,
+};
+const readerAnnotationView = { ...readerAnnotationDefaults };
 const readerAnnotationSelector = "g.note[id],g.chord[id],g.rest[id],g.mRest[id],g.measure[id]";
 
 function setReaderAnnotations(options = {}) {
-  Object.assign(readerAnnotationView, { groups: [], selected: [], targets: {}, tool: "", editing: false }, options);
+  Object.assign(readerAnnotationView, readerAnnotationDefaults, options);
   document.body.classList.toggle("scoreviewer-annotation-editing", readerAnnotationView.editing);
   drawReaderAnnotationPages();
 }
@@ -79,11 +83,12 @@ function drawReaderAnnotationPage(item) {
   const drawing = item.node.querySelector("svg.definition-scale");
   if (!drawing || !item.node.getBoundingClientRect().width) return;
   drawing.querySelector(":scope > .reader-annotations")?.remove();
-  const { groups, selected } = readerAnnotationView;
+  const { groups, selected, textFont, textSize } = readerAnnotationView;
   if (!groups.length && !selected.length) return;
   const local = drawing.getScreenCTM();
   if (!local || !local.a || !local.d) return;
   const inverse = local.inverse();
+  const scoreTextSize = textSize / Math.hypot(local.c, local.d);
   const overlay = annotationElement(drawing, "g", { class: "reader-annotations" });
   const occupied = new Map();
   // Verovio's definition-scale space uses 180 units between staff lines.
@@ -126,12 +131,15 @@ function drawReaderAnnotationPage(item) {
       const below = entry.placement === "below" || (group.type === "fingering" && entry.hand === "left");
       const key = [Math.round(point.cx / 120), Math.round(point.cy / 180), below].join(":");
       const offset = occupied.get(key) ?? 0;
-      occupied.set(key, offset + 1);
+      const isText = group.type === "text";
+      const fontSize = isText ? scoreTextSize : 175;
+      occupied.set(key, offset + Math.max(230, fontSize * 1.2));
       const warning = group.type === "warning";
+      const y = below ? point.y + point.h + Math.max(235, fontSize + 45) + offset : point.y - 120 - offset;
       annotationElement(layer, "text", {
         x: warning ? point.x - 135 : point.cx,
-        y: warning ? point.cy + 55 : below ? point.y + point.h + 235 + offset * 230 : point.y - 120 - offset * 230,
-        fill: "currentColor", "font-family": "system-ui, sans-serif", "font-size": group.type === "text" ? 190 : 175,
+        y: warning ? point.cy + 55 : y,
+        fill: "currentColor", "font-family": isText ? textFont : "system-ui, sans-serif", "font-size": fontSize,
         "text-anchor": "middle", "font-weight": 650, "xml:space": "preserve",
         "text-decoration": group.change === "removed" ? "line-through" : "none",
       }, value);

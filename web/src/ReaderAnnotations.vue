@@ -4,12 +4,22 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Download, Pencil, Upload, X } from '@lucide/vue'
 import { ANNOTATION_TYPES as types, byScoreOrder, formatAnnotationTsv as format, parseAnnotationTsv as parse, splitAnnotationGroup } from './annotationTsv.js'
 import { lineChanges } from './kernReview.js'
+import { READER_DEFAULTS } from './panelSettings.js'
 
 const props = defineProps({
   score: Object, viewer: Object, rendered: Boolean, blocked: Boolean,
   open: Boolean, currentPage: Number, composer: Object, review: Object, agentState: Object,
+  font: String, size: Number,
 })
-const emit = defineEmits(['inspect-group', 'agent-run', 'agent-refresh', 'agent-stop'])
+const emit = defineEmits(['inspect-group', 'agent-run', 'agent-refresh', 'agent-stop', 'display-change'])
+const textFonts = {
+  sans: { label: 'Sans serif', family: 'Inter, system-ui, sans-serif' },
+  serif: { label: 'Serif', family: '"STIX Two Text", Georgia, "Songti SC", "Noto Serif CJK SC", serif' },
+  mono: { label: 'Monospace', family: '"IBM Plex Mono", ui-monospace, monospace' },
+}
+const textSizes = [12, 14, 16, 18, 20, 24]
+const textFont = computed(() => Object.hasOwn(textFonts, props.font) ? props.font : READER_DEFAULTS.annotationFont)
+const textSize = computed(() => textSizes.includes(props.size) ? props.size : READER_DEFAULTS.annotationSize)
 const layer = shallowRef(null)
 const groups = ref([])
 const raw = ref('')
@@ -137,10 +147,13 @@ function setOverlay() {
     groups: visible.value ? changes : [],
     selected: editing && toolsOpen.value ? selection.value.map(id => ({ id })) : [],
     targets: layer.value.targets, tool: toolsOpen.value ? tool.value : null, editing,
+    textFont: textFonts[textFont.value].family, textSize: textSize.value,
   })
 }
-watch([() => props.viewer, () => props.rendered, () => props.blocked, () => props.open, toolsOpen,
-  filteredGroups, visible, previousGroups, changedIds, preview, selection, tool, syntax, canEdit], setOverlay, { deep: true, flush: 'post' })
+watch([
+  () => props.viewer, () => props.rendered, () => props.blocked, () => props.open, toolsOpen,
+  filteredGroups, visible, previousGroups, changedIds, preview, selection, tool, syntax, canEdit, textFont, textSize],
+  setOverlay, { deep: true, flush: 'post' })
 
 function rememberDraft() {
   const score = props.score
@@ -537,6 +550,14 @@ defineExpose({ pick, selectGroup, openAssistant })
       <div class="annotation-actions annotation-display" aria-label="Annotation display">
         <label><input v-model="visible" type="checkbox" /> Show annotations</label>
         <label>Filter <select v-model="filter"><option value="">All types</option><option v-for="(item, type) in types" :key="type" :value="type">{{ item.label }}</option></select></label>
+      </div>
+      <div class="annotation-actions annotation-display">
+        <label>Text font <select :value="textFont" @change="emit('display-change', { annotationFont: $event.target.value })">
+          <option v-for="(font, id) in textFonts" :key="id" :value="id">{{ font.label }}</option>
+        </select></label>
+        <label>Text size <select :value="textSize" @change="emit('display-change', { annotationSize: Number($event.target.value) })">
+          <option v-for="size in textSizes" :key="size" :value="size">{{ size }} px</option>
+        </select></label>
       </div>
       <div v-if="imported" class="annotation-fields">
         <strong>Review imported groups</strong>

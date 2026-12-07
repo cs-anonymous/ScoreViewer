@@ -1,4 +1,7 @@
-export const READER_DEFAULTS = { showSource: false, compactSource: true, breaks: 'source', zoom: 42, readingMode: 'scroll', pagesPerRow: 1 }
+export const READER_DEFAULTS = {
+  showSource: false, compactSource: true, breaks: 'source', zoom: 42, readingMode: 'scroll', pagesPerRow: 1,
+  annotationFont: 'sans', annotationSize: 14,
+}
 
 export const LIBRARY_COLLECTIONS = [
   { id: 'public', name: 'Public Library', description: 'Shared works and their available formats' },
