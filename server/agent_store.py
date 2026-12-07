@@ -218,7 +218,7 @@ class AgentStore:
                 'SELECT history_summary, summarized_through FROM agent_threads WHERE id=?', (thread_id,)
             ).fetchone()
             history = db.execute("""
-                SELECT seq, role, substr(text, 1, 4000) AS text FROM agent_messages
+                SELECT seq, role, text FROM agent_messages
                 WHERE thread=? AND activity=0 AND seq>? AND trim(text)<>'' ORDER BY seq
             """, (thread_id, thread['summarized_through'])).fetchall()
             self.begin_run(db, run_id, thread_id, operation, page, question)

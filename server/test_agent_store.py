@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
+from .agent_context import context_window
 from .agent_store import automatic_heading, thread_summary
 from .omr import OmrJobs
 
@@ -25,16 +26,22 @@ class AgentHistoryTests(IsolatedAsyncioTestCase):
             cached = store.start('new', thread, 'ask', 0, 'Follow-up')
             with patch('server.omr_chat.run_agent', new_callable=AsyncMock, return_value='The form is ABA.') as model:
                 history = await jobs.chat.compact_history(thread, *cached, lambda *args, **kwargs: None)
+                self.assertEqual(len(history), 14)
+                model.assert_not_awaited()
+                window = context_window.set(1024)
+                try:
+                    history = await jobs.chat.compact_history(thread, *cached, lambda *args, **kwargs: None, prompt='x' * 2600)
+                finally:
+                    context_window.reset(window)
                 summarized = json.loads(model.call_args.args[1])
                 self.assertEqual(summarized['messages'][0]['text'], 'Question 0')
-                self.assertEqual(summarized['messages'][-1]['text'], 'Answer 2')
+                self.assertEqual(summarized['messages'][-1]['text'], 'Question 6')
             self.assertIn('The form is ABA.', history[0].content)
-            self.assertEqual(history[1].content, 'Question 3')
             self.assertEqual(history[-1].content, 'Answer 6')
             store.finish('new', thread, 'Follow-up answer')
             summary, recent = store.start('next', thread, 'ask', 0, 'Next question')
             self.assertEqual(summary, 'The form is ABA.')
-            self.assertEqual(recent[0]['text'], 'Question 3')
+            self.assertEqual(recent[0]['text'], 'Answer 6')
             self.assertEqual(len(store.state('alice', thread, 'score', 'piece', 0)['messages']), 17)
 
 

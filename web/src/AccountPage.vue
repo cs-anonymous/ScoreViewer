@@ -16,11 +16,13 @@ const props = defineProps({
 
 const displayName = ref('')
 const defaultRate = ref(1)
+const contextWindow = ref(256000)
 const working = ref(false)
 const problem = ref('')
 
 watch(() => props.user.displayName, value => { displayName.value = value || '' }, { immediate: true })
 watch(() => props.globalSettings.rate, value => { defaultRate.value = value }, { immediate: true })
+watch(() => props.pageSettings.agent?.contextWindow, value => { contextWindow.value = value ?? 256000 }, { immediate: true })
 
 async function run(action) {
   working.value = true
@@ -92,6 +94,18 @@ function chooseFont(event) {
         </div>
       </div>
     </section>
+    <section class="setting-group" aria-labelledby="account-agent-heading">
+      <h2 id="account-agent-heading">MuseAgent settings</h2>
+      <form class="setting-row" @submit.prevent="run(() => saveSettings('agent', { contextWindow }))">
+        <label for="account-context-window">Context window <small>tokens</small></label>
+        <div class="profile-fields">
+          <input id="account-context-window" v-model.number="contextWindow" type="number" min="1" step="1" required
+            :disabled="working" aria-describedby="account-context-help" />
+          <button class="secondary" type="submit" :disabled="working || contextWindow === pageSettings.agent?.contextWindow">Save</button>
+        </div>
+      </form>
+      <p id="account-context-help" class="setting-help">MuseAgent compacts earlier context as it approaches the window.</p>
+    </section>
     <section class="setting-group" aria-labelledby="account-reader-heading">
       <h2 id="account-reader-heading">Reader settings</h2>
       <PanelSettings section="reader" :settings="pageSettings.reader" @change="updateSettings('reader', $event)" />
@@ -115,6 +129,7 @@ function chooseFont(event) {
 .account-page { max-width: 48rem; }
 .account-problem { margin-bottom: .9rem; color: #853b20; font-size: .86rem; }
 .account-speed output { min-width: 2.8em; text-align: right; font-variant-numeric: tabular-nums; }
+.setting-help { margin: .1rem 0 .6rem; color: var(--muted); font-size: .82rem; }
 .profile-fields, .font-actions { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
 .profile-fields input { width: min(14rem, 100%); background: #f7f9fd; border: 1px solid #d9e2ef; border-radius: 8px; color: #273c59; padding: .5rem .55rem; }
 .font-actions .file-button:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }

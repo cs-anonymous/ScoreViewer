@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, PositiveInt, StringConstraints, Validatio
 from . import history
 from .omr_assistant import ChatText, available
 from .agent_store import AgentStore
+from .agent_context import DEFAULT_CONTEXT_WINDOW
 from .agent_tools import start_mcp_job
 from .omr_chat import ChatRequest, Context, OmrChat, ReviewDecision
 from .omr_engine import recognize_pages, stage_source
@@ -103,14 +104,16 @@ def page_details(page: sqlite3.Row) -> dict:
 
 class OmrJobs:
     def __init__(self, root: Path, validate_score: Callable[[str], str], export_score: Callable,
-                 owner_for: Callable[[Request], str]):
+                 owner_for: Callable[[Request], str], context_window_for=lambda owner: DEFAULT_CONTEXT_WINDOW):
         self.root = root
         self.validate_score = validate_score
         self.export_score = export_score
         self.owner_for = owner_for
+        self.context_window_for = context_window_for
         self.wake = threading.Event()
         self.stop = threading.Event()
-        self.chat = OmrChat(AgentStore(self.database), self.prepare_chat_kern, self.validate_chat_kern, self.root)
+        self.chat = OmrChat(AgentStore(self.database), self.prepare_chat_kern, self.validate_chat_kern, self.root,
+                           context_window_for)
         self.reviews = ProjectReviews(self, page_details)
         self.router = APIRouter(prefix='/api/omr', tags=['omr'])
         routes = [

@@ -34,13 +34,13 @@ Keep text in the Kern fields separated by tabs."""
 
 class AssistantMessage(BaseModel):
     role: Literal['user', 'assistant']
-    content: ChatText
+    content: str
 
 
 class AssistantRequest(BaseModel):
     question: ChatText
     kern: KernText
-    history: list[AssistantMessage] = Field(default_factory=list, max_length=13)
+    history: list[AssistantMessage] = Field(default_factory=list)
 
 
 class AssistantReply(BaseModel):

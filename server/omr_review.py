@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
+from .agent_context import context_window
 from .omr_assistant import AssistantRequest, ChatText, available, proofread
 from .omr_chat import ReviewRange
 
@@ -282,7 +283,11 @@ class ProjectReviews:
             base = self.jobs.prepare_chat_kern(details['text'])
             image = self.jobs.root / entry['job'] / f"page-{entry['number']}.png"
             saved = AssistantRequest(question=entry['prompt'], kern=base)
-            reply = proofread(image, entry['number'], base, saved, project_pages=True)
+            window = context_window.set(self.jobs.context_window_for(entry['owner']))
+            try:
+                reply = proofread(image, entry['number'], base, saved, project_pages=True)
+            finally:
+                context_window.reset(window)
             message = reply.message
             if reply.kern and reply.kern.rstrip('\n') != base.rstrip('\n'):
                 self.jobs.validate_chat_kern(reply.kern)

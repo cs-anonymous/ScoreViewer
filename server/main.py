@@ -242,7 +242,8 @@ def export_omr_score(key: str, labels: dict, text: str, owner: str):
 
 
 accounts = Accounts(DATA / 'accounts')
-omr = OmrJobs(DATA / 'omr', lambda text: ScoreContent(text=text).text, export_omr_score, accounts.owner)
+omr = OmrJobs(DATA / 'omr', lambda text: ScoreContent(text=text).text, export_omr_score, accounts.owner,
+              accounts.agent_context_window)
 inspire = InspireJobs()
 annotations = AnnotationStore(DATA)
 
@@ -473,7 +474,7 @@ async def suggest_score_annotations(key: str, proposal: AnnotationRun, request: 
         question += '\n' + proposal.instructions
 
     async def execute(history, emit):
-        scoped = proposal.model_copy(update={'previous': [entry.content for entry in history[-4:]]})
+        scoped = proposal.model_copy(update={'previous': [entry.content[:4000] for entry in history[-4:]]})
         async for result in propose(scoped, index, scope, emit):
             if 'progress' in result:
                 emit('progress', message=result['progress'])

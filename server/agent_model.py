@@ -11,14 +11,15 @@ from pydantic_ai import (
     TextPart, TextPartDelta, ToolOutput, UsageLimits,
 )
 from pydantic_ai import exceptions as ai_error
-from pydantic_ai.messages import ModelRequest, ModelResponse, UserPromptPart
+from pydantic_ai.capabilities import CompactionThreshold
+from pydantic_ai.messages import CompactionEndEvent, ModelRequest, ModelResponse, UserPromptPart
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
+from .agent_context import SummarizeContext, compaction_threshold, context_window
+
 
 LOG = logging.getLogger(__name__)
-REQUEST_LIMIT = 32
-TOOL_LIMIT = 64
 TOOL_LABELS = {
     'search_library': 'Search Library metadata',
     'propose_kern': 'Prepare Kern changes',
@@ -61,7 +62,7 @@ def provider_error(error, vision):
     if isinstance(status, int) and 500 <= status <= 599:
         return HTTPException(503, f'The model provider is temporarily unavailable (HTTP {status}). {retry}')
     if isinstance(error, ai_error.ModelContextWindowExceededError):
-        return HTTPException(502, 'The model ran out of context. Shorten the request or use a smaller score range.')
+        return HTTPException(502, 'The model could not fit this request after context compaction. Try a smaller score range or a shorter request.')
     if isinstance(status, int):
         return HTTPException(502, f'The provider rejected the {modality} Responses request (HTTP {status}).')
     if isinstance(error, (APIConnectionError, ai_error.ModelConnectionError)):
@@ -70,11 +71,6 @@ def provider_error(error, vision):
         return HTTPException(502, 'The model output was cut short. Use a smaller range or request a shorter answer.')
     if isinstance(error, ai_error.ModelEmptyResponseError):
         return HTTPException(502, f'The provider returned an empty {modality} response. {retry}')
-    if isinstance(error, ai_error.UsageLimitExceeded):
-        LOG.warning('MuseAgent usage limit: %s', error)
-        if 'request_limit' in str(error):
-            return HTTPException(502, f'MuseAgent reached {REQUEST_LIMIT} model steps in one message. Split the request into smaller steps.')
-        return HTTPException(502, f'MuseAgent reached {TOOL_LIMIT} tool calls in one message. Split the request into smaller steps.')
     LOG.warning('Invalid %s Responses result (%s)', modality, type(error).__name__)
     return HTTPException(502, f'The {modality} model output did not match the requested format. {retry}')
 
@@ -98,15 +94,20 @@ async def run_agent(instructions, prompt, history=(), *, output_type=str, output
             settings = {'openai_store': False, 'timeout': timeout}
             if max_tokens is not None:
                 settings['max_tokens'] = max_tokens
+            window = context_window.get()
+            effective_window = min(window, model.context_window or window)
             agent = Agent(model, instructions=instructions, output_type=output, tools=tools, retries=2,
-                          model_settings=settings)
-            limits = UsageLimits(request_limit=REQUEST_LIMIT, tool_calls_limit=TOOL_LIMIT)
+                          model_settings=settings, capabilities=[
+                              CompactionThreshold(tokens=max(1, compaction_threshold(effective_window))), SummarizeContext(),
+                          ])
             result = None
-            async with agent.run_stream_events(prompt, message_history=messages, usage_limits=limits,
-                                               timeout=timeout) as events:
+            async with agent.run_stream_events(prompt, message_history=messages,
+                                               usage_limits=UsageLimits(request_limit=None)) as events:
                 async for event in events:
                     if isinstance(event, AgentRunResultEvent):
                         result = event.result
+                    elif emit and isinstance(event, CompactionEndEvent):
+                        emit('progress', message='Context compacted. Continuing…')
                     elif emit and output_type is str and isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                         emit('text', text=event.part.content)
                     elif emit and output_type is str and isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):

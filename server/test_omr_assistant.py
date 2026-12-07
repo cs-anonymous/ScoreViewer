@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock, patch
 
 from openai import AsyncOpenAI
 import httpx2 as httpx
+from pydantic_ai import exceptions
+from pydantic_ai.messages import CompactionPart, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .agent_model import run_agent
@@ -20,7 +22,7 @@ class LocationTests(TestCase):
 
 
 class MuseAgentModelTests(IsolatedAsyncioTestCase):
-    async def test_score_request_can_finish_after_nine_tool_calls(self):
+    async def test_score_request_can_exceed_the_old_model_and_tool_limits(self):
         calls = []
 
         async def read_measure(measure: int):
@@ -28,19 +30,56 @@ class MuseAgentModelTests(IsolatedAsyncioTestCase):
             return measure
 
         async def stream(messages, info):
-            if len(calls) < 9:
+            if len(calls) < 66:
                 measure = len(calls) + 1
                 yield {0: DeltaToolCall('read_measure', json.dumps({'measure': measure}))}
             else:
-                yield 'All nine measures read.'
+                yield 'All measures read.'
 
         with (patch('server.agent_model.available', return_value=True),
               patch.dict('os.environ', {'SCOREVIEWER_OMR_AI_MODEL': 'test'}),
               patch('server.agent_model.OpenAIResponsesModel', return_value=FunctionModel(stream_function=stream))):
-            result = await run_agent('Read the score.', 'Read measures 1–9.', tools=[read_measure])
+            result = await run_agent('Read the score.', 'Read measures 1–66.', tools=[read_measure])
 
-        self.assertEqual(calls, list(range(1, 10)))
-        self.assertEqual(result, 'All nine measures read.')
+        self.assertEqual(calls, list(range(1, 67)))
+        self.assertEqual(result, 'All measures read.')
+
+    async def test_compacts_and_retries_a_tool_step_after_context_overflow(self):
+        calls = []
+        attempts = 0
+
+        async def read_measure(measure: int):
+            calls.append(measure)
+            return f'Measure {measure}'
+
+        async def summarize(messages, info):
+            return ModelResponse(parts=[TextPart('Measure 1 confirmed.')])
+
+        async def stream(messages, info):
+            nonlocal attempts
+            attempts += 1
+            if len(calls) < 2:
+                yield {0: DeltaToolCall('read_measure', json.dumps({'measure': len(calls) + 1}))}
+                return
+            parts = [part for message in messages for part in message.parts]
+            if not any(isinstance(part, CompactionPart) for part in parts):
+                raise exceptions.ModelContextWindowExceededError('function', 'Provider context overflow')
+            self.assertIn('Read measures 1–2.', [part.content for part in parts if isinstance(part, UserPromptPart)])
+            self.assertEqual([part.content for part in parts if isinstance(part, ToolReturnPart)], ['Measure 2'])
+            yield 'Both measures read.'
+
+        events = []
+        with (patch('server.agent_model.available', return_value=True),
+              patch.dict('os.environ', {'SCOREVIEWER_OMR_AI_MODEL': 'test'}),
+              patch('server.agent_model.OpenAIResponsesModel',
+                    return_value=FunctionModel(summarize, stream_function=stream))):
+            result = await run_agent('Read the score.', 'Read measures 1–2.', tools=[read_measure],
+                                     emit=lambda kind, **data: events.append(kind))
+
+        self.assertEqual(calls, [1, 2])
+        self.assertEqual(attempts, 4)
+        self.assertIn('progress', events)
+        self.assertEqual(result, 'Both measures read.')
 
     async def test_plain_responses_stream_text_before_the_result(self):
         def event(kind, **data):

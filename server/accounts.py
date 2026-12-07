@@ -18,13 +18,14 @@ from fastapi.responses import StreamingResponse
 from filelock import FileLock
 from pydantic import BaseModel, StringConstraints
 
+from .agent_context import DEFAULT_CONTEXT_WINDOW
 
 SESSION_COOKIE = 'scoreviewer_session'
 SESSION_SECONDS = 30 * 24 * 60 * 60
 MAX_SOUNDFONT_BYTES = 256 * 1024 * 1024
-SECTIONS = ('global', 'reader', 'melody', 'library', 'omr')
+SECTIONS = ('global', 'reader', 'melody', 'library', 'omr', 'agent')
 TOKEN_PATTERN = re.compile(r'[0-9a-f]{64}')
-Section = Literal['global', 'reader', 'melody', 'library', 'omr']
+Section = Literal['global', 'reader', 'melody', 'library', 'omr', 'agent']
 Username = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=40,
                                           pattern=r'^[A-Za-z0-9_.-]+$')]
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)]
@@ -130,10 +131,12 @@ class Accounts:
     @staticmethod
     def snapshot(row) -> dict:
         saved = json.loads(row['settings']) if row is not None else {}
+        settings = {section: saved.get(section, {}) for section in SECTIONS}
+        settings['agent'].setdefault('contextWindow', DEFAULT_CONTEXT_WINDOW)
         return {
             'user': {'id': row['id'], 'username': row['username'], 'displayName': row['display_name']}
             if row is not None else None,
-            'settings': {section: saved.get(section, {}) for section in SECTIONS},
+            'settings': settings,
             'soundFont': json.loads(row['soundfont']) if row is not None and row['soundfont'] else None,
         }
 
@@ -183,6 +186,10 @@ class Accounts:
 
     def settings(self, section: Section, request: Request, patch: Annotated[dict, Body()]) -> dict:
         row = self.require(request)
+        if section == 'agent' and 'contextWindow' in patch:
+            window = patch['contextWindow']
+            if type(window) is not int or window < 1:
+                raise HTTPException(422, 'Enter a positive whole number of tokens.')
         try:
             if len(json.dumps(patch, allow_nan=False)) > 8192:
                 raise ValueError
@@ -198,6 +205,11 @@ class Accounts:
             settings[section] = updated
             return self.snapshot(db.execute('UPDATE accounts SET settings = ? WHERE id = ? RETURNING *',
                                             (json.dumps(settings), row['id'])).fetchone())
+
+    def agent_context_window(self, owner: str) -> int:
+        with self.database() as db:
+            row = db.execute('SELECT settings FROM accounts WHERE id=?', (owner,)).fetchone()
+        return json.loads(row['settings']).get('agent', {}).get('contextWindow', DEFAULT_CONTEXT_WINDOW) if row else DEFAULT_CONTEXT_WINDOW
 
     def soundfont_dir(self, row) -> Path:
         return self.root / 'soundfonts' / row['id']
