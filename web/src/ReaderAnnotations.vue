@@ -81,7 +81,8 @@ let assistantRequest
 const endpoint = computed(() => props.score?.id && '/api/scores/' + encodeURIComponent(props.score.id) + '/annotations')
 const canSave = computed(() => Boolean(layer.value && layer.value.score_revision === props.score?.revision && props.rendered && !props.blocked && !saving.value))
 const canEdit = computed(() => canSave.value && !preview.value)
-const isDirty = computed(() => Boolean(layer.value && raw.value !== format(layer.value, layer.value.groups)))
+const savedTsv = computed(() => layer.value ? format(layer.value, layer.value.groups) : '')
+const isDirty = computed(() => Boolean(layer.value && raw.value !== savedTsv.value))
 const activeGroup = computed(() => shownGroups.value.find(group => group.id === selectedGroup.value))
 const measures = computed(() => layer.value?.measures ?? [])
 const pageCount = computed(() => layer.value?.page_count || 0)
@@ -114,7 +115,12 @@ const proposedGroups = computed(() => {
 })
 const shownGroups = computed(() => preview.value ? proposedGroups.value : groups.value)
 const filteredGroups = computed(() => shownGroups.value.filter(group => !filter.value || group.type === filter.value))
-const tsvDiff = computed(() => preview.value ? lineChanges(raw.value, format(layer.value, proposedGroups.value)) : [])
+const proposedTsv = computed(() => preview.value ? format(layer.value, proposedGroups.value) : raw.value)
+const tsvDiff = computed(() => preview.value ? lineChanges(raw.value, proposedTsv.value) : [])
+const saveStatus = computed(() => {
+  if (!layer.value || layer.value.score_revision !== props.score?.revision) return ''
+  return proposedTsv.value === savedTsv.value ? 'Saved' : 'Unsaved changes'
+})
 const reviewMessage = computed(() => {
   if (reviewProblem.value) return reviewProblem.value
   if (layer.value && !matchingLayer.value) return 'The saved score or annotations changed. Send a new request for this version.'
@@ -527,13 +533,16 @@ function inspectProposal(group) {
   locate(group)
 }
 
-defineExpose({ pick, selectGroup, openAssistant })
+defineExpose({ pick, selectGroup, openAssistant, saveStatus })
 </script>
 
 <template>
   <section v-show="open" class="annotation-panel" aria-label="Score annotations" @keydown="handleShortcut">
     <div class="annotation-panel-heading">
-      <strong>Annotations</strong>
+        <div class="annotation-actions">
+          <strong>Annotations</strong>
+          <span v-if="saveStatus" class="editor-save-label" :data-save-status="saveStatus">{{ saveStatus }}</span>
+        </div>
       <div class="annotation-actions">
         <button class="icon-button" type="button" title="Import TSV" aria-label="Import TSV" :disabled="!canEdit || Boolean(syntax)" @click="file.click()"><Upload :size="16" /></button>
         <button class="icon-button" type="button" title="Download TSV" aria-label="Download TSV" :disabled="!layer" @click="download"><Download :size="16" /></button>
@@ -580,7 +589,7 @@ defineExpose({ pick, selectGroup, openAssistant })
             <label>Accidental <select v-model="accidental"><option value="">None</option><option>♯</option><option>♭</option><option>♮</option></select></label>
           </template>
           <template v-else-if="tool === 'text'">
-            <label>Content <input v-model="label" maxlength="2000" /></label>
+            <label>Content <textarea v-model="label" maxlength="2000" rows="2" /></label>
             <label>Kind <select v-model="role"><option value="text">Text</option><option value="chord">Chord</option></select></label>
             <label>Placement <select v-model="placement"><option value="above">Above</option><option value="below">Below</option></select></label>
             <details>
@@ -640,7 +649,8 @@ defineExpose({ pick, selectGroup, openAssistant })
               </select></label>
             </template>
             <template v-else-if="activeGroup.type === 'text'">
-              <label>Content <input :value="item.text" maxlength="2000" @change="updateItem(activeGroup, i, {text: $event.target.value})" /></label>
+              <label>Content <textarea :value="item.text" maxlength="2000" rows="2"
+                @change="updateItem(activeGroup, i, {text: $event.target.value})" /></label>
               <label>Placement <select :value="item.placement" @change="updateItem(activeGroup, i, {placement: $event.target.value})">
                 <option value="above">Above</option><option value="below">Below</option>
               </select></label>

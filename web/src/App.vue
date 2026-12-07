@@ -125,6 +125,13 @@ const {
 const preferences = computed(() => ({ ...READER_DEFAULTS, ...pageSettings.value.reader }))
 const rate = ref(globalSettings.value.rate)
 const current = computed(() => tabs.value.find(tab => tab.key === activeKey.value))
+const kernSaveStatus = computed(() => {
+  const tab = current.value
+  if (!tab) return ''
+  const text = tab.agentPreview ? tab.agentPreviewText : tab.text
+  return !tab.id || text !== tab.baseline ? 'Unsaved changes' : 'Saved'
+})
+const annotationSaveStatus = computed(() => annotationEditor.value?.saveStatus)
 const annotationsPane = computed(() => Boolean(!melodyRoute.value && !focus.value && annotationsOpen.value &&
   current.value && !current.value.agentPreview))
 const kernPane = computed(() => Boolean(!melodyRoute.value && current.value && (current.value.agentPreview ||
@@ -718,8 +725,9 @@ function renderAgentText(tab, source) {
   renderProblem.value = ''
   const viewer = bridge()
   applyPreferences()
-  viewer.open(source)
+  const text = viewer.open(source)
   if (tab.agentPreview) {
+    tab.agentPreviewText = text
     viewer.showReview(kernChanges(viewer.formatSourceForEditor(tab.agentPreview.base), viewer.getSourceText()))
   } else {
     syncText()
@@ -1296,13 +1304,16 @@ onBeforeUnmount(() => {
         </button>
         <template v-if="reader && current">
           <button v-if="!melodyRoute" type="button" class="icon-button" :aria-pressed="kernPane" aria-label="Kern editor"
-            :title="kernPane ? 'Hide Kern editor' : 'Show Kern editor'" :disabled="Boolean(current.agentPreview)"
-            @click="toggleSource()"><CodeXml :size="19" /></button>
+            :aria-description="kernSaveStatus" :title="'Kern editor · ' + kernSaveStatus" :disabled="Boolean(current.agentPreview)"
+            @click="toggleSource()"><CodeXml :size="19" /><span class="editor-save-dot" :data-save-status="kernSaveStatus" aria-hidden="true"></span></button>
           <button type="button" class="icon-button" title="Fullscreen" aria-label="Fullscreen" @click="toggleFullscreen"><Maximize :size="17" /></button>
           <template v-if="!melodyRoute">
             <button type="button" class="icon-button" aria-label="Annotations" :aria-pressed="annotationsPane"
-              :title="annotationsPane ? 'Close annotations panel' : 'Open annotations panel'" :disabled="Boolean(current.agentPreview)"
-              @click="annotationsPane ? annotationsOpen = false : openAnnotations()"><SquarePen :size="18" /></button>
+              :aria-description="annotationSaveStatus || undefined"
+              :title="annotationSaveStatus ? 'Annotations · ' + annotationSaveStatus : 'Annotations'" :disabled="Boolean(current.agentPreview)"
+              @click="annotationsPane ? annotationsOpen = false : openAnnotations()"><SquarePen :size="18" />
+              <span v-if="annotationSaveStatus" class="editor-save-dot" :data-save-status="annotationSaveStatus" aria-hidden="true"></span>
+            </button>
             <button type="button" class="icon-button score-shortcut" title="Edit tags" aria-label="Edit tags" :disabled="Boolean(current.agentPreview)" @click="editTags"><Tag :size="18" /></button>
             <button type="button" class="icon-button score-shortcut" :aria-label="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" :title="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" @click="setReader({ readingMode: preferences.readingMode === 'scroll' ? 'page' : 'scroll' })">
               <Columns2 v-if="preferences.readingMode === 'scroll'" :size="17" /><Rows2 v-else :size="17" />

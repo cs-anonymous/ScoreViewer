@@ -82,7 +82,7 @@ async def respond_to_reader(context, source, question, history, validate, emit):
         changes: Annotated[list[GroupChange], Field(max_length=100)] | None = None,
         remove_group_ids: Annotated[list[ID], Field(max_length=100)] | None = None,
     ):
-        """Stage personal Annotation TSV changes. Use measure_text for concise section and phrase labels at measure starts. Use changes to add groups or replace known group IDs, and remove_group_ids to delete explicitly requested groups. Each call supplies the complete proposal."""
+        """Stage personal Annotation TSV changes. Use measure_text for concise section and phrase labels at measure starts. Text fields support line breaks. Use changes to add groups or replace known group IDs, and remove_group_ids to delete explicitly requested groups. Each call supplies the complete proposal."""
         score = await annotation_index()
         if score is None:
             return {'error': 'Save the current score or draft in Reader before staging TSV annotations.'}
@@ -156,6 +156,7 @@ async def respond_to_reader(context, source, question, history, validate, emit):
         'to verify measure ordinals and printed numbers, especially with pickups or repeats. Batch note lookups with '
         'note_measures and submit the complete annotation proposal in one staging call. Use short text such as '
         'A · 8 小节 · ① or B♭ 低音. Put the section label and first phrase number together if they start at the same spot. '
+        'Use line breaks within an annotation text field when requested or when a long label needs more room. '
         'Check a requested bass note against the actual music. Include only the changes the user asked for. '
         'For explicit changes to the underlying notation, use stage_kern. For a request involving both, stage the '
         'Kern first if it changes musical addresses and ask the user to apply it before annotating the new version. '

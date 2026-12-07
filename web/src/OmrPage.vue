@@ -93,6 +93,8 @@ const proofreadingNote = computed(() => projectPage.value?.message || agentPrevi
   drafts.value.get(selectedPage.value)?.proofreading_note || page.value?.proofreading_note)
 const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Changes available', unchanged: 'No changes', failed: 'Review needs attention' }
 const dirty = computed(() => text.value !== baseline.value)
+const kernSaveStatus = computed(() => (agentPreview.value?.editorText ?? text.value) !== baseline.value
+  ? 'Unsaved changes' : page.value?.text ? 'Saved' : '')
 const projectDirty = computed(() => drafts.value.size > 0 || dirty.value)
 const reviewable = computed(() => Boolean(page.value && renderable.value && (page.value.text || dirty.value)))
 const canExport = computed(() => Boolean(!pendingAction.value && task.value?.pages.some(item => item.status === 'ready')))
@@ -528,9 +530,8 @@ function previewAgentDraft(review) {
   if (!previewReady.value || pendingAction.value || text.value !== review.base || agentPreview.value?.project) return
   const viewer = editor.value.contentWindow.ScoreViewer
   resetPagePlayback()
-  agentPreview.value = review
   renderable.value = false
-  viewer.open(review.kern)
+  agentPreview.value = { ...review, editorText: viewer.open(review.kern) }
   viewer.showReview(kernChanges(review.base, review.kern))
 }
 
@@ -870,8 +871,11 @@ onBeforeUnmount(() => {
                   :disabled="!reviewable || (reviewed && !dirty) || Boolean(pendingAction || agentPreview)" @click="savePage(true)"><Check :size="17" /></button>
               </div>
               <div class="omr-render-actions">
-                <button type="button" class="icon-button" title="Kern editor" aria-label="Kern editor" :aria-pressed="Boolean(kernWidth)"
-                  @click="kernWidth = kernWidth ? 0 : defaultKernWidth"><CodeXml :size="16" /></button>
+                <button type="button" class="icon-button" :title="kernSaveStatus ? 'Kern editor · ' + kernSaveStatus : 'Kern editor'"
+                  aria-label="Kern editor" :aria-description="kernSaveStatus || undefined" :aria-pressed="Boolean(kernWidth)"
+                  @click="kernWidth = kernWidth ? 0 : defaultKernWidth"><CodeXml :size="16" />
+                  <span v-if="kernSaveStatus" class="editor-save-dot" :data-save-status="kernSaveStatus" aria-hidden="true"></span>
+                </button>
                 <button type="button" class="icon-button" :disabled="!renderable" :title="playbackLabel" :aria-label="playbackLabel" @click="togglePagePlayback">
                   <Square v-if="audio.state.loading || audio.state.playing" :size="15" />
                   <Play v-else :size="15" />

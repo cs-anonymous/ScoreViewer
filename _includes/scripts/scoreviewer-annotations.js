@@ -83,6 +83,9 @@ function drawReaderAnnotationPage(item) {
   const drawing = item.node.querySelector("svg.definition-scale");
   if (!drawing || !item.node.getBoundingClientRect().width) return;
   drawing.querySelector(":scope > .reader-annotations")?.remove();
+  item.node.classList.remove("has-reader-annotations");
+  item.node.style.removeProperty("margin-top");
+  item.node.style.removeProperty("margin-bottom");
   const { groups, selected, textFont, textSize } = readerAnnotationView;
   if (!groups.length && !selected.length) return;
   const local = drawing.getScreenCTM();
@@ -133,17 +136,33 @@ function drawReaderAnnotationPage(item) {
       const offset = occupied.get(key) ?? 0;
       const isText = group.type === "text";
       const fontSize = isText ? scoreTextSize : 175;
-      occupied.set(key, offset + Math.max(230, fontSize * 1.2));
+      const lines = isText ? value.split(/\r\n?|\n|\\n/) : [value];
+      const lineHeight = fontSize * 1.2;
+      const height = (lines.length - 1) * lineHeight;
+      occupied.set(key, offset + height + Math.max(230, lineHeight));
       const warning = group.type === "warning";
-      const y = below ? point.y + point.h + Math.max(235, fontSize + 45) + offset : point.y - 120 - offset;
-      annotationElement(layer, "text", {
-        x: warning ? point.x - 135 : point.cx,
+      const x = warning ? point.x - 135 : point.cx;
+      const y = below ? point.y + point.h + Math.max(235, fontSize + 45) + offset : point.y - 120 - offset - height;
+      const text = annotationElement(layer, "text", {
+        x,
         y: warning ? point.cy + 55 : y,
         fill: "currentColor", "font-family": isText ? textFont : "system-ui, sans-serif", "font-size": fontSize,
         "text-anchor": "middle", "font-weight": 650, "xml:space": "preserve",
         "text-decoration": group.change === "removed" ? "line-through" : "none",
-      }, value);
+      }, lines.length === 1 ? value : undefined);
+      if (lines.length > 1) {
+        for (const [line, content] of lines.entries()) {
+          annotationElement(text, "tspan", { x, y: y + line * lineHeight }, content);
+        }
+      }
     }
+  }
+  if (overlay.childElementCount) {
+    item.node.classList.add("has-reader-annotations");
+    const pageBounds = item.node.firstElementChild.getBoundingClientRect();
+    const marksBounds = overlay.getBoundingClientRect();
+    item.node.style.marginTop = Math.max(0, Math.ceil(pageBounds.top - marksBounds.top)) + "px";
+    item.node.style.marginBottom = Math.max(0, Math.ceil(marksBounds.bottom - pageBounds.bottom)) + "px";
   }
   const selection = annotationElement(overlay, "g", { class: "reader-annotation-selection", "pointer-events": "none" });
   for (const target of selected) {
