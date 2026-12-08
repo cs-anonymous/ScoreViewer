@@ -22,12 +22,20 @@ try {
   toolkit.setOptions(options)
   if (!toolkit.loadData(kern) || !toolkit.getPageCount()) throw new Error('The score could not be engraved.')
   const mei = toolkit.getMEI()
+  const pageCount = toolkit.getPageCount()
   const pages = Object.create(null)
+  for (let page = 1; page <= pageCount; page++) {
+    const svg = toolkit.renderToSVG(page)
+    for (const [, id] of svg.matchAll(/ (?:id|data-id)="((?:measure|note|chord|rest|mrest)-L[\dFS]+)"/gi)) {
+      pages[id] ??= page
+    }
+  }
   for (const [, id] of mei.matchAll(/xml:id="((?:measure|note|chord|rest|mrest)-L[\dFS]+)"/gi)) {
-    pages[id] = toolkit.getPageWithElement(id)
+    // Targets omitted by the engraving can still have a Verovio page.
+    pages[id] ??= toolkit.getPageWithElement(id)
   }
   process.stdout.write(JSON.stringify({
-    digest: createHash('sha256').update(kern).digest('hex'), kern, mei, pages, pageCount: toolkit.getPageCount(),
+    digest: createHash('sha256').update(kern).digest('hex'), kern, mei, pages, pageCount,
   }))
 } finally {
   toolkit.destroy()

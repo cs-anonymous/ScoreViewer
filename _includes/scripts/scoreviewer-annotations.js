@@ -29,8 +29,7 @@ function annotationBounds(element, inverse) {
   return { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
 }
 
-function annotationPoint(item, drawing, inverse) {
-  const element = drawing.getElementById(item.target);
+function annotationPoint(item, drawing, inverse, element = drawing.getElementById(item.target)) {
   if (!element) return null;
   const system = element.closest(".system");
   if (element.matches(".measure")) {
@@ -93,11 +92,36 @@ function drawReaderAnnotationPage(item) {
   if (!local || !local.a || !local.d) return;
   const inverse = local.inverse();
   const scale = Math.hypot(local.c, local.d);
+  const chordPoints = new Map();
+  const fingerings = new Map();
+  const pageGroups = groups.map(group => {
+    const marks = [];
+    for (const entry of group.items) {
+      const element = drawing.getElementById(entry.target);
+      const point = annotationPoint(entry, drawing, inverse, element);
+      if (!point) continue;
+      const chord = group.type === "fingering" && element.closest("g.chord[id]");
+      if (!chord) {
+        marks.push({ entry, point });
+        continue;
+      }
+      if (!chordPoints.has(chord)) chordPoints.set(chord, annotationPoint(entry, drawing, inverse, chord));
+      const below = entry.hand === "left";
+      const key = [chord.id, below, group.change === "removed"].join(":");
+      if (!fingerings.has(key)) fingerings.set(key, { chord, below, point: chordPoints.get(chord), digits: [] });
+      const digit = { entry, point };
+      fingerings.get(key).digits.push(digit);
+      marks.push({ entry, point, digit });
+    }
+    return { group, marks };
+  });
+  const selectedPoints = selected.map(target => annotationPoint(
+    { target: target.id, staff: target.staff, offset: target.offset }, drawing, inverse,
+  )).filter(Boolean);
   const overlay = annotationElement(drawing, "g", { class: "reader-annotations" });
   const occupied = new Map();
   // Verovio's definition-scale space uses 180 units between staff lines.
-  for (const group of groups) {
-    const marks = group.items.map(entry => ({ entry, point: annotationPoint(entry, drawing, inverse) })).filter(mark => mark.point);
+  for (const { group, marks } of pageGroups) {
     if (!marks.length) continue;
     const color = group.change === "added" ? "#197443" : group.change === "removed" ? "#aa302c" : group.color;
     const layer = annotationElement(overlay, "g", { "data-group": group.id, color, class: "reader-annotation-group" });
@@ -125,7 +149,12 @@ function drawReaderAnnotationPage(item) {
       }
       continue;
     }
-    for (const { entry, point } of marks) {
+    for (const { entry, point, digit } of marks) {
+      if (digit) {
+        digit.layer = layer;
+        digit.removed = group.change === "removed";
+        continue;
+      }
       if (group.type === "warning" && entry.circle) annotationElement(layer, "ellipse", {
         cx: point.cx, cy: point.cy, rx: point.w / 2 + 52, ry: point.h / 2 + 55,
         fill: "none", stroke: "currentColor", "stroke-width": 29,
@@ -158,6 +187,25 @@ function drawReaderAnnotationPage(item) {
       }
     }
   }
+  const fontSize = fingeringSize / scale;
+  const lineHeight = fontSize * 1.1;
+  const chordLanes = new Map();
+  for (const { chord, below, point, digits } of fingerings.values()) {
+    // Keep the digits in the same high-to-low order as the chord's noteheads.
+    digits.sort((a, b) => a.point.cy - b.point.cy);
+    const lane = [chord.id, below].join(":");
+    const offset = chordLanes.get(lane) ?? 0;
+    chordLanes.set(lane, offset + digits.length * lineHeight);
+    const y = below ? point.y + point.h + fontSize + 80 + offset
+      : point.y - 100 - (digits.length - 1) * lineHeight - offset;
+    for (const [index, digit] of digits.entries()) {
+      annotationElement(digit.layer, "text", {
+        x: point.cx, y: y + index * lineHeight, "data-chord": chord.id, "data-note": digit.entry.target,
+        fill: "currentColor", "font-family": "system-ui, sans-serif", "font-size": fontSize,
+        "text-anchor": "middle", "font-weight": 650, "text-decoration": digit.removed ? "line-through" : "none",
+      }, digit.entry.digit);
+    }
+  }
   if (overlay.childElementCount) {
     item.node.classList.add("has-reader-annotations");
     const pageBounds = item.node.firstElementChild.getBoundingClientRect();
@@ -166,9 +214,8 @@ function drawReaderAnnotationPage(item) {
     item.node.style.marginBottom = Math.max(0, Math.ceil(marksBounds.bottom - pageBounds.bottom)) + "px";
   }
   const selection = annotationElement(overlay, "g", { class: "reader-annotation-selection", "pointer-events": "none" });
-  for (const target of selected) {
-    const point = annotationPoint({ target: target.id, staff: target.staff, offset: target.offset }, drawing, inverse);
-    if (point) annotationElement(selection, "rect", {
+  for (const point of selectedPoints) {
+    annotationElement(selection, "rect", {
       x: point.cx - Math.max(110, point.w / 2 + 42), y: point.y - 45, width: Math.max(220, point.w + 84),
       height: point.h + 90, rx: 55, fill: "#3b75e6", opacity: .24,
     });
@@ -230,10 +277,12 @@ function connectReaderAnnotations() {
       const measure = target.closest("g.measure[id]");
       const ids = new Set([target.id, chord?.id]);
       const direct = readerAnnotationView.groups.find(group => group.items.some(item => ids.has(item.target)));
+      const chordFingering = chord && target.closest(".scoreviewer-page")
+        ?.querySelector(`.reader-annotations [data-chord="${CSS.escape(chord.id)}"]`)?.closest("[data-group]");
       const address = readerAnnotationView.targets[target.id];
       const atBeat = measure && address?.beat !== undefined && readerAnnotationView.groups.find(group => group.items.some(item =>
         item.target === measure.id && item.offset === address.beat && item.staff === address.staff));
-      group = (direct ?? atBeat)?.id;
+      group = direct?.id ?? chordFingering?.dataset.group ?? atBeat?.id;
     }
     const element = readerAnnotationView.editing && readerAnnotationView.tool ? hit(event) : null;
     if (!group && !element) return;
