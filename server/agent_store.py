@@ -202,13 +202,21 @@ class AgentStore:
             run = db.execute("""
                 SELECT id, operation, page, state, error FROM agent_runs WHERE thread=? ORDER BY rowid DESC LIMIT 1
             """, (thread_id,)).fetchone()
+            run = dict(run) if run else None
+            if run and run['operation'] == 'annotate':
+                progress = db.execute("""
+                    SELECT seq, payload FROM agent_events WHERE run=? AND json_extract(payload, '$.type')='annotation-progress'
+                    ORDER BY seq DESC LIMIT 1
+                """, (run['id'],)).fetchone()
+                if progress:
+                    run['page_progress'] = {**json.loads(progress['payload']), 'seq': progress['seq']}
             artifacts = {}
             for row in db.execute("""
                 SELECT artifact FROM agent_runs
                 WHERE thread=? AND page=? AND artifact IS NOT NULL ORDER BY rowid
             """, (thread_id, page)):
                 artifacts.update(json.loads(row['artifact']))
-        return {**thread, 'messages': messages, 'run': dict(run) if run else None,
+        return {**thread, 'messages': messages, 'run': run,
                 'suggestion': artifacts.get('edit'), 'annotations': artifacts.get('annotate')}
 
     def start(self, run_id, thread_id, operation, page, question):

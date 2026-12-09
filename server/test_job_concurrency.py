@@ -74,7 +74,8 @@ class ReviewConcurrencyTests(IsolatedAsyncioTestCase):
             attempts = Counter()
             all_started = asyncio.Event()
 
-            async def review(image, number, base, request, **kwargs):
+            async def review(image, number, base, request, *, on_model_start, **kwargs):
+                on_model_start()
                 attempts[number] += 1
                 if len(attempts) == 3:
                     all_started.set()

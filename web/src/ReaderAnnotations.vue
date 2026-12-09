@@ -644,6 +644,8 @@ defineExpose({ pick, selectGroup, openAssistant, saveStatus })
           <label>From page <input v-model.number="pageFrom" type="number" min="1" :max="pageCount" required /></label>
           <label>Through page <input v-model.number="pageThrough" type="number" min="1" :max="pageCount" required /></label>
           <span v-if="pageCount">of {{ pageCount }}</span>
+          <button v-if="pageCount > 1" class="text-button" type="button"
+            @click="pageFrom = 1; pageThrough = pageCount">All pages</button>
         </div>
         <p v-if="pageCount && !validPages">Choose a range from page 1 to {{ pageCount }}.</p>
         <div class="annotation-actions">

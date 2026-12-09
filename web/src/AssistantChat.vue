@@ -4,6 +4,7 @@ import { ArrowUpRight, Maximize, Minimize, Plus, Send, Trash2, X } from '@lucide
 import { agentApi } from './agentApi.js'
 import { submitOnEnter } from './agentContext.js'
 import { renderAgentMarkdown } from './agentMarkdown.js'
+import PageProgress from './PageProgress.vue'
 
 const props = defineProps({
   endpoint: String, pageNumber: Number, totalPages: Number, prompt: { type: String, default: '' },
@@ -35,6 +36,7 @@ const state = ref(null)
 const run = ref('')
 const delta = ref('')
 const activity = ref([])
+const streamedPages = ref(null)
 const deciding = ref(false)
 const submitting = ref(false)
 const synthesizing = ref(false)
@@ -43,6 +45,19 @@ const transcript = ref(null)
 const selected = ref(props.selectedThread || '')
 const visible = computed(() => props.standalone || props.open)
 const activeReview = computed(() => state.value?.project_review)
+const annotationPages = computed(() => {
+  const latest = state.value?.run
+  const current = run.value || latest?.id
+  const persisted = latest?.id === current ? latest?.page_progress : null
+  const streamed = streamedPages.value?.id === current ? streamedPages.value : null
+  const progress = (streamed?.seq ?? -1) > (persisted?.seq ?? -1) ? streamed : persisted
+  if (!progress) return []
+  const stopped = latest?.id === current && latest?.state === 'failed'
+  return progress.statuses.map((status, index) => ({
+    number: progress.start + index,
+    status: stopped && ['queued', 'running'].includes(status) ? 'stopped' : status,
+  }))
+})
 const pending = computed(() => submitting.value || Boolean(run.value))
 const canStop = computed(() => run.value && !['review', 'synthesize', 'transcoda'].includes(state.value?.run?.operation))
 const canChangeThread = computed(() => !(props.busy || deciding.value || submitting.value))
@@ -115,9 +130,12 @@ function track(id) {
   activity.value = []
   const stream = new EventSource('/api/agent/runs/' + encodeURIComponent(id) + '/events')
   source = stream
-  stream.onmessage = async ({ data }) => {
+  stream.onmessage = async ({ data, lastEventId }) => {
     if (source !== stream) return
     const event = JSON.parse(data)
+    if (event.type === 'annotation-progress') {
+      streamedPages.value = { ...event, id, seq: Number(lastEventId) }
+    }
     if (event.type === 'text') delta.value += event.text
     if (event.type === 'progress' || event.type === 'tool') {
       const label = event.label || event.message
@@ -185,6 +203,7 @@ function select(thread) {
   selected.value = thread
   state.value = null
   closeEvents()
+  streamedPages.value = null
   run.value = ''
   delta.value = ''
   activity.value = []
@@ -409,12 +428,13 @@ onBeforeUnmount(() => {
           <li v-for="(event, index) in activity" :key="index">{{ event.label }}{{ event.status === 'running' ? '…' : event.status === 'completed' ? ' ✓' : '' }}</li>
         </ul>
         <div v-if="delta" class="agent-bubble agent-markdown" data-role="assistant" @click="clickMessage" v-html="renderAgentMarkdown(delta)" />
-        <p v-else-if="pending && !activity.length" role="status">Waiting for MuseAgent…</p>
-        <p v-if="standalone && activeReview" role="status">
-          {{ activeReview.pages.filter(page => ['changed', 'unchanged'].includes(page.status)).length }} /
-          {{ activeReview.pages.length }} pages reviewed · {{ activeReview.status }}
-        </p>
+        <p v-else-if="pending && !activity.length && !annotationPages.length && !activeReview" role="status">Waiting for MuseAgent…</p>
       </div>
+
+      <PageProgress v-if="annotationPages.length" class="agent-page-progress" :pages="annotationPages"
+        operation="Annotation progress" running-label="Annotating" />
+      <PageProgress v-if="standalone && activeReview" class="agent-page-progress" :pages="activeReview.pages"
+        operation="Review progress" running-label="Reviewing" />
 
       <div v-if="preview || (!standalone && stale)" class="agent-chat-decisions">
         <template v-if="preview">
@@ -512,5 +532,6 @@ onBeforeUnmount(() => {
 .agent-chat-form .agent-form-option { justify-content: flex-start; }
 .agent-chat-send { justify-content: flex-end; }
 .agent-chat-decisions { display: flex; flex-wrap: wrap; gap: .4rem; padding: .4rem .65rem; }
+.agent-page-progress { flex-shrink: 0; padding: .45rem .65rem; border-top: 1px solid var(--line); }
 .agent-chat-error { font-size: .82rem; color: #a33d35; padding: .4rem .65rem; }
 </style>

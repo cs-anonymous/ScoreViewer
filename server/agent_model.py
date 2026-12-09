@@ -27,13 +27,19 @@ llm_slots = asyncio.Semaphore(LLM_CONCURRENCY)
 
 
 class OpenAIResponsesModel(ResponsesModel):
+    on_model_start = None
+
     async def request(self, messages, model_settings, model_request_parameters):
         async with llm_slots:
+            if self.on_model_start:
+                self.on_model_start()
             return await super().request(messages, model_settings, model_request_parameters)
 
     @asynccontextmanager
     async def request_stream(self, messages, model_settings, model_request_parameters, run_context=None):
         async with llm_slots:
+            if self.on_model_start:
+                self.on_model_start()
             async with super().request_stream(messages, model_settings, model_request_parameters, run_context) as response:
                 yield response
 
@@ -97,7 +103,7 @@ def provider_error(error, vision):
 
 
 async def run_agent(instructions, prompt, history=(), *, output_type=str, output_tool=None,
-                    tools=(), vision=False, emit=None, max_tokens=None, retries=2):
+                    tools=(), vision=False, emit=None, max_tokens=None, retries=2, on_model_start=None):
     if not available():
         raise HTTPException(503, 'MuseAgent has no model configured.')
     messages = [
@@ -111,6 +117,8 @@ async def run_agent(instructions, prompt, history=(), *, output_type=str, output
             model = OpenAIResponsesModel(
                 os.environ['SCOREVIEWER_OMR_AI_MODEL'], provider=OpenAIProvider(openai_client=client),
             )
+            if on_model_start:
+                model.on_model_start = on_model_start
             output = ToolOutput(output_type, name=output_tool) if output_tool else output_type
             settings = {'openai_store': False, 'timeout': timeout}
             if max_tokens is not None:

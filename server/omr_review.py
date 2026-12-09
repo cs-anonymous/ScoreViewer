@@ -276,15 +276,10 @@ class ProjectReviews:
 
     async def process_page(self, entry):
         with self.jobs.database() as db:
-            db.execute('BEGIN IMMEDIATE')
-            claimed = db.execute("""
-                UPDATE project_review_pages SET status='running'
-                WHERE job=? AND number=? AND status IN ('queued','running')
-                AND EXISTS (SELECT 1 FROM project_reviews WHERE job=? AND agent_run=? AND status IN ('queued','running'))
-            """, (entry['job'], entry['number'], entry['job'], entry['agent_run']))
-            if not claimed.rowcount:
+            current = db.execute("SELECT 1 FROM project_reviews WHERE job=? AND agent_run=?",
+                                 (entry['job'], entry['agent_run'])).fetchone()
+            if not current:
                 return
-            db.execute("UPDATE project_reviews SET status='running' WHERE job=?", (entry['job'],))
             page = db.execute('SELECT * FROM pages WHERE job=? AND number=?',
                               (entry['job'], entry['number'])).fetchone()
         details = self.page_details(page)
@@ -308,7 +303,7 @@ class ProjectReviews:
             db.execute('BEGIN IMMEDIATE')
             result = db.execute("""
                 UPDATE project_review_pages SET status=?, base=?, kern=?, message=?
-                WHERE job=? AND number=? AND status='running'
+                WHERE job=? AND number=? AND status IN ('queued','running')
                 AND EXISTS (SELECT 1 FROM project_reviews WHERE job=? AND agent_run=?)
             """, (status, base, kern, message, entry['job'], entry['number'], entry['job'], entry['agent_run']))
             if result.rowcount:
@@ -336,11 +331,24 @@ class ProjectReviews:
     async def review_page(self, entry, base):
         image = self.jobs.root / entry['job'] / f"page-{entry['number']}.png"
         request = AssistantRequest(question=entry['prompt'], kern=base)
+
+        def mark_running():
+            with self.jobs.database() as db:
+                db.execute('BEGIN IMMEDIATE')
+                current = db.execute("SELECT 1 FROM project_reviews WHERE job=? AND agent_run=?",
+                                     (entry['job'], entry['agent_run'])).fetchone()
+                if not current:
+                    raise asyncio.CancelledError
+                db.execute("UPDATE project_reviews SET status='running' WHERE job=?", (entry['job'],))
+                db.execute("UPDATE project_review_pages SET status='running' WHERE job=? AND number=?",
+                           (entry['job'], entry['number']))
+
         window = context_window.set(self.jobs.context_window_for(entry['owner']))
         try:
             for attempt in range(REVIEW_RETRIES + 1):
                 try:
-                    reply = await propose_kern(image, entry['number'], base, request, project_pages=True)
+                    reply = await propose_kern(image, entry['number'], base, request, project_pages=True,
+                                               on_model_start=mark_running)
                     if reply.kern and reply.kern.rstrip('\n') != base.rstrip('\n'):
                         await asyncio.to_thread(self.jobs.validate_chat_kern, reply.kern)
                         return reply.message, reply.kern
@@ -354,6 +362,8 @@ class ProjectReviews:
                                              (entry['job'], entry['agent_run'])).fetchone()
                         if not current:
                             raise asyncio.CancelledError
+                        db.execute("UPDATE project_review_pages SET status='queued' WHERE job=? AND number=?",
+                                   (entry['job'], entry['number']))
                         self.record_activity(db, entry['job'], entry['owner'],
                                              f'校订失败，开始第 {attempt + 1}/{REVIEW_RETRIES} 次重试。', entry['number'])
         finally:

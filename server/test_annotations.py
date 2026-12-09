@@ -152,13 +152,33 @@ class AnnotationTests(unittest.TestCase):
     def test_requests_process_each_page_with_read_only_neighboring_context(self):
         request = ProposalRequest(score_revision='a' * 64, tasks=['identify_chords'], start_page=1, end_page=2)
         scope = assistant_scope(request, self.index, [])
-        with patch('server.annotation_assistant.run_agent', return_value=ProposalReply(annotations=[])) as model:
-            async def collect():
-                return [event async for event in propose(request, self.index, scope)]
+        events = []
 
-            events = asyncio.run(collect())
-        self.assertEqual([event['progress'] for event in events[:-1]], ['Page 1 of 2', 'Page 2 of 2'])
-        for page, call in enumerate(model.call_args_list, 1):
+        async def collect():
+            second_started = asyncio.Event()
+
+            async def generate(instructions, prompt, *, on_model_start, **kwargs):
+                on_model_start()
+                payload = json.loads(prompt)
+                if payload['page'] == 1:
+                    await asyncio.wait_for(second_started.wait(), 1)
+                    return ProposalReply.model_validate({'annotations': [{
+                        'type': 'text', 'role': 'chord', 'text': 'C', 'beatId': payload['editableBeatIds'][0],
+                    }]})
+                second_started.set()
+                raise HTTPException(504, 'Test timeout')
+
+            with patch('server.annotation_assistant.run_agent', side_effect=generate) as model:
+                result = await propose(request, self.index, scope, lambda event, **data: events.append(data))
+            return result, model.call_args_list
+
+        result, calls = asyncio.run(collect())
+        self.assertEqual(events[0], {'start': 1, 'statuses': ['queued', 'queued']})
+        self.assertIn({'start': 1, 'statuses': ['running', 'running']}, events)
+        self.assertEqual(events[-1], {'start': 1, 'statuses': ['completed', 'failed']})
+        self.assertEqual(result['failures'], ['Page 2 · Test timeout'])
+        self.assertEqual([group['page'] for group in result['groups']], [1])
+        for page, call in enumerate(calls, 1):
             data = json.loads(call.args[1])
             self.assertEqual(data['page'], page)
             self.assertEqual({event['page'] for event in data['events']}, {1, 2})

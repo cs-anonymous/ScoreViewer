@@ -114,7 +114,8 @@ def numbered_source(draft):
     return '\n'.join(f'{number}| {line}' for number, line in enumerate(draft.split('\n'), 1))
 
 
-async def propose_kern(image, number, draft, conversation, *, project_pages=False, annotations=None, emit=None):
+async def propose_kern(image, number, draft, conversation, *, project_pages=False, annotations=None, emit=None,
+                       on_model_start=None):
     if image:
         instructions = PROMPT + (
             ' Use !!!OTL and !!!COM before the spine header on the page with the printed title and credit. '
@@ -138,7 +139,8 @@ async def propose_kern(image, number, draft, conversation, *, project_pages=Fals
         if annotations:
             prompt.append(annotation_context(annotations))
     return await run_agent(instructions, prompt, conversation.history, output_type=AssistantReply,
-                           output_tool='propose_kern', vision=bool(image), emit=emit, retries=0 if project_pages else 2)
+                           output_tool='propose_kern', vision=bool(image), emit=emit, retries=0 if project_pages else 2,
+                           on_model_start=on_model_start)
 
 
 async def locate_in_score(draft, question, history, emit):

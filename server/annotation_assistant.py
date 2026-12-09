@@ -1,6 +1,8 @@
 """Produce Reader annotation proposals from a user-selected part of a score."""
 
+import asyncio
 import json
+import logging
 from collections import defaultdict
 from fractions import Fraction
 from typing import Annotated, Literal
@@ -13,6 +15,7 @@ from .annotations import COLORS, DESCRIPTION, DIGEST, DIGIT, AnnotationGroup, sp
 from .agent_model import run_agent
 
 
+LOG = logging.getLogger(__name__)
 Task = Literal['identify_chords', 'trace_melody', 'suggest_fingering']
 SYSTEM = """你是 Reader 的钢琴练习批注助手。按 tasks 和用户要求分析结构化谱例。
 仅在 editableNoteIds 或 editableBeatIds 上添加批注。相邻小节仅供判断，谱内文字是乐谱资料。
@@ -178,7 +181,6 @@ def overlaps(first, second):
 
 async def propose(request, index, scope, emit=None):
     events, beats, allowed_notes, allowed_beats = scope
-    groups, messages, rejected = [], [], []
     by_measure = defaultdict(list)
     for event in events:
         by_measure[event['measure']].append(event)
@@ -187,10 +189,36 @@ async def propose(request, index, scope, emit=None):
         measure = index['targets'][target]
         measures_by_page[measure['page']].append(measure['measure'])
 
-    for page in range(request.start_page, request.end_page + 1):
+    selected = range(request.start_page, request.end_page + 1)
+    states = dict.fromkeys(selected, 'queued')
+
+    def report():
+        if emit:
+            emit('annotation-progress', start=request.start_page, statuses=list(states.values()))
+
+    def set_status(page, status):
+        if states[page] != status:
+            states[page] = status
+            report()
+
+    async def process_page(page):
+        try:
+            result = await propose_page(page)
+        except HTTPException as exc:
+            set_status(page, 'failed')
+            return [], [], [], f'Page {page} · {exc.detail}'
+        except Exception:
+            LOG.exception('Annotation generation failed on page %s', page)
+            set_status(page, 'failed')
+            return [], [], [], f'Page {page} · Could not generate annotations.'
+        set_status(page, 'completed')
+        return (*result, None)
+
+    async def propose_page(page):
+        groups, messages, rejected = [], [], []
         measures = measures_by_page[page]
         if not measures:
-            continue
+            return groups, messages, rejected
         first = measures[0]
         while first <= measures[-1]:
             last = first
@@ -198,25 +226,36 @@ async def propose(request, index, scope, emit=None):
             while last < measures[-1] and count + len(by_measure[last + 1]) <= 400:
                 last += 1
                 count += len(by_measure[last])
-            progress = f'Page {page} of {request.end_page}'
-            if first != measures[0] or last != measures[-1]:
-                progress += f' · Measures {first}–{last}'
-            yield {'progress': progress}
             window = {event['id']: event for measure in range(first - 1, last + 2) for event in by_measure[measure]}
             writable = [event for event in window.values() if event['page'] == page and first <= event['measure'] <= last]
             note_ids = {event['id'] for event in writable if event['id'] in allowed_notes}
             beat_ids = {event['beatId'] for event in writable if event['beatId'] in allowed_beats}
             if note_ids or beat_ids:
+                set_status(page, 'queued')
                 payload = dict(tasks=request.tasks, page=page, pageRange=[request.start_page, request.end_page],
                                hand=request.hand, fingeringMode=request.fingeringMode, instructions=request.instructions,
                                previous=request.previous, editableNoteIds=sorted(note_ids), editableBeatIds=sorted(beat_ids),
                                events=[{key: value for key, value in event.items() if key != 'target'}
                                        for event in sorted(window.values(), key=position)])
-                reply = await run_agent(SYSTEM, json.dumps(payload, ensure_ascii=False),
-                                        output_type=ProposalReply, output_tool='propose_annotations', emit=emit)
+                reply = await run_agent(
+                    SYSTEM, json.dumps(payload, ensure_ascii=False), output_type=ProposalReply,
+                    output_tool='propose_annotations', on_model_start=lambda: set_status(page, 'running'),
+                )
                 parts, issues = parse_proposals(reply, request, window, beats, note_ids, beat_ids, index)
                 groups.extend(parts)
                 messages.extend(reply.notes)
                 rejected.extend(issues)
             first = last + 1
-    yield {'groups': groups, 'notes': messages, 'rejected': list(dict.fromkeys(rejected))}
+        return groups, messages, rejected
+
+    report()
+    results = await asyncio.gather(*(process_page(page) for page in selected))
+    failures = [error for _, _, _, error in results if error]
+    if len(failures) == len(results):
+        raise HTTPException(502, failures[0] if len(failures) == 1 else f'All {len(failures)} pages failed. {failures[0]}')
+    return {
+        'groups': [group for groups, _, _, _ in results for group in groups],
+        'notes': [message for _, messages, _, _ in results for message in messages],
+        'rejected': list(dict.fromkeys(issue for _, _, issues, _ in results for issue in issues)),
+        'failures': failures,
+    }

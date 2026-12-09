@@ -6,6 +6,7 @@ import {
 } from '@lucide/vue'
 import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
 import AssistantChat from './AssistantChat.vue'
+import PageProgress from './PageProgress.vue'
 import PlaybackSpeed from './PlaybackSpeed.vue'
 import PlaybackTimeline from './PlaybackTimeline.vue'
 import VersionHistory from './VersionHistory.vue'
@@ -85,10 +86,8 @@ const projectPage = computed(() => projectPages.value.get(selectedPage.value))
 const projectDone = computed(() => projectReview.value?.pages.filter(item => ['changed', 'unchanged'].includes(item.status)).length ?? 0)
 const projectPaused = computed(() => projectReview.value?.status === 'failed')
 const canApplyReview = computed(() => projectDone.value > 0 && !projectActive.value && !projectDirty.value && !pendingAction.value)
-const projectChanges = computed(() => projectReview.value?.pages.filter(item => item.status === 'changed').length ?? 0)
 const projectFailure = computed(() => projectPage.value?.status === 'failed' ? projectPage.value :
   projectReview.value?.pages.find(item => item.status === 'failed'))
-const reviewingPages = computed(() => projectReview.value?.pages.filter(item => item.status === 'running') ?? [])
 const proofreadingNote = computed(() => projectPage.value?.message || agentPreview.value?.message ||
   drafts.value.get(selectedPage.value)?.proofreading_note || page.value?.proofreading_note)
 const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Changes available', unchanged: 'No changes', failed: 'Review needs attention' }
@@ -805,16 +804,7 @@ onBeforeUnmount(() => {
       <section v-if="projectReview" class="omr-project-review" aria-label="Project review">
         <div>
           <strong>Project review</strong>
-          <span v-if="projectReview.pages.length < task.total_pages">
-            · Pages {{ projectReview.pages[0].number }}–{{ projectReview.pages.at(-1).number }}
-          </span>
-          <p role="status">
-            {{ projectDone }} / {{ projectReview.pages.length }} pages reviewed · {{ projectChanges }} with changes
-            <span v-if="reviewingPages.length"> · {{ reviewingPages.length }} in progress</span>
-            <span v-else-if="projectActive"> · Waiting to start</span>
-            <span v-else-if="projectPaused"> · {{ projectReview.pages.length - projectDone }} failed</span>
-            <span v-else> · Ready to apply</span>
-          </p>
+          <PageProgress :pages="projectReview.pages" operation="Review progress" running-label="Reviewing" />
           <p v-if="projectFailure" class="omr-problem" role="alert">Page {{ projectFailure.number }} · {{ projectFailure.message }}</p>
         </div>
         <div class="omr-tools">

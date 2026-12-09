@@ -478,25 +478,21 @@ async def suggest_score_annotations(key: str, proposal: AnnotationRun, request: 
 
     async def execute(history, emit):
         scoped = proposal.model_copy(update={'previous': [entry.content[:4000] for entry in history[-4:]]})
-        async for result in propose(scoped, index, scope, emit):
-            if 'progress' in result:
-                emit('progress', message=result['progress'])
-                continue
-            proposed = result['groups']
-            pages = {group['page'] for group in proposed if chord_entries(group)}
-            saved = {group['id']: group for group in saved_groups}
-            merged = group_chords_by_page([*saved_groups, *proposed], index['targets'], pages,
-                                          preferred={group['id'] for group in proposed})
-            removed = sorted(saved.keys() - {group['id'] for group in merged})
-            proposed = [group for group in merged if saved.get(group['id']) != group]
-            document = AnnotationWrite(score_revision=proposal.score_revision, kern_sha256=index['digest'],
-                                       revision=revision, groups=merged)
-            validate_groups(document.groups, index)
-            message = '\n'.join([f"{len(proposed)} groups proposed.", *result['notes'], *result['rejected']])
-            artifact = {**result, 'groups': proposed, 'remove_group_ids': removed, 'atomic': bool(removed), 'id': uuid4().hex,
-                        'score_revision': proposal.score_revision, 'layer_revision': revision} if proposed or removed else None
-            return message, artifact
-        raise HTTPException(502, 'MuseAgent did not complete the annotation request.')
+        result = await propose(scoped, index, scope, emit)
+        proposed = result['groups']
+        pages = {group['page'] for group in proposed if chord_entries(group)}
+        saved = {group['id']: group for group in saved_groups}
+        merged = group_chords_by_page([*saved_groups, *proposed], index['targets'], pages,
+                                      preferred={group['id'] for group in proposed})
+        removed = sorted(saved.keys() - {group['id'] for group in merged})
+        proposed = [group for group in merged if saved.get(group['id']) != group]
+        document = AnnotationWrite(score_revision=proposal.score_revision, kern_sha256=index['digest'],
+                                   revision=revision, groups=merged)
+        validate_groups(document.groups, index)
+        message = '\n'.join([f"{len(proposed)} groups proposed.", *result['failures'], *result['notes'], *result['rejected']])
+        artifact = {**result, 'groups': proposed, 'remove_group_ids': removed, 'atomic': bool(removed), 'id': uuid4().hex,
+                    'score_revision': proposal.score_revision, 'layer_revision': revision} if proposed or removed else None
+        return message, artifact
 
     return omr.chat.submit(context, proposal.thread, 'annotate', question, execute)
 
