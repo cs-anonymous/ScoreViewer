@@ -1,5 +1,6 @@
 """Prepare source pages and run the isolated Transcoda interpreter."""
 
+import asyncio
 import json
 import os
 import re
@@ -78,7 +79,7 @@ def stage_source(source: Path, directory: Path) -> int:
     return 1
 
 
-def recognize_pages(directory: Path, numbers: list[int], on_page: Callable[[int, str | None, str | None], None]) -> None:
+async def recognize_pages(directory: Path, numbers: list[int], on_page: Callable[[int, str | None, str | None], None]) -> None:
     if not numbers:
         return
     transcoda = Path(os.environ.get('SCOREVIEWER_TRANSCODA_DIR') or ROOT.parent / 'transcoda').expanduser().resolve()
@@ -89,27 +90,40 @@ def recognize_pages(directory: Path, numbers: list[int], on_page: Callable[[int,
     checkpoint = os.environ.get('SCOREVIEWER_TRANSCODA_CHECKPOINT')
     if checkpoint:
         checkpoint = str(Path(checkpoint).expanduser().resolve())
-    try:
-        worker = subprocess.Popen([
-            os.path.expanduser(python), '-u', str(Path(__file__).with_name('omr_worker.py')),
-            str(directory.resolve()), *map(str, numbers),
-        ], cwd=transcoda, env={**os.environ, 'SCOREVIEWER_TRANSCODA_CHECKPOINT': checkpoint or '',
-                              'TOKENIZERS_PARALLELISM': 'false'}, stdout=subprocess.PIPE, encoding='utf-8')
-    except OSError as exc:
-        raise RuntimeError('Could not start the Transcoda Python interpreter. Check SCOREVIEWER_TRANSCODA_PYTHON.') from exc
-
-    pending = set(numbers)
-    with worker:
+    async def recognize(number):
         try:
-            for line in worker.stdout:
-                message = json.loads(line)
-                if 'fatal' in message:
-                    raise RuntimeError(message['fatal'])
-                page = message['page']
-                pending.remove(page)
-                on_page(page, message.get('text'), message.get('error'))
-            if worker.wait() != 0 or pending:
-                raise RuntimeError('The Transcoda worker exited before completing recognition. Check the server log.')
+            worker = await asyncio.create_subprocess_exec(
+                os.path.expanduser(python), '-u', str(Path(__file__).with_name('omr_worker.py')),
+                str(directory.resolve()), str(number), cwd=transcoda,
+                env={**os.environ, 'SCOREVIEWER_TRANSCODA_CHECKPOINT': checkpoint or '', 'TOKENIZERS_PARALLELISM': 'false'},
+                stdout=asyncio.subprocess.PIPE,
+            )
+        except OSError:
+            on_page(number, None, 'Could not start the Transcoda Python interpreter. Check SCOREVIEWER_TRANSCODA_PYTHON.')
+            return
+        try:
+            stdout, _ = await worker.communicate()
         finally:
-            if worker.poll() is None:
-                worker.kill()
+            if worker.returncode is None:
+                try:
+                    worker.kill()
+                except ProcessLookupError:
+                    pass
+                await worker.wait()
+        try:
+            message = json.loads(stdout)
+        except (json.JSONDecodeError, UnicodeError):
+            message = None
+        if not isinstance(message, dict):
+            on_page(number, None, 'The Transcoda worker exited before returning a valid result. Check the server log.')
+        elif message.get('fatal'):
+            on_page(number, None, message['fatal'])
+        elif worker.returncode != 0 or message.get('page') != number:
+            on_page(number, None, 'The Transcoda worker did not return the requested page. Check the server log.')
+        else:
+            on_page(number, message.get('text'), message.get('error'))
+
+    results = await asyncio.gather(*(recognize(number) for number in numbers), return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result

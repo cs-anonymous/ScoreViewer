@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   BookOpen, CodeXml, FileMusic, FilePlus, LibraryBig,
   AudioLines, Columns2, History, Maximize, MessageCircle, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, SquarePen, Tag, UserRound, X,
@@ -98,7 +98,8 @@ const expandedRecordingSources = ref(new Set())
 const recordingNotice = ref('')
 const performance = ref(null)
 const performanceLoading = ref(false)
-const synthesis = ref(null)
+const synthesisJobs = reactive(new Map())
+const currentSynthesis = computed(() => [...synthesisJobs.values()].filter(job => job.key === current.value?.key))
 const recordingDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 const matchingRecordings = computed(() => {
   const query = recordingQuery.value.trim().toLocaleLowerCase()
@@ -639,7 +640,7 @@ async function api(endpoint, options, useConflictDetail = false) {
 async function generatePerformance(signature, model = 'published', agentThread, confirmed = false) {
   syncText()
   const tab = current.value
-  if (!tab || tab.agentPreview || synthesis.value || busy.value) return
+  if (!tab || tab.agentPreview || busy.value) return
   const snapshot = tab.text
   const owner = account.value?.id
   const source = tab.id || 'local-' + (tab.fingerprint || tab.key)
@@ -657,7 +658,8 @@ async function generatePerformance(signature, model = 'published', agentThread, 
   }
   recordingsError.value = ''
   recordingNotice.value = ''
-  synthesis.value = { key: tab.key, status: `Queuing ${label} performance…` }
+  const synthesisId = Symbol()
+  if (!agentThread) synthesisJobs.set(synthesisId, { key: tab.key, status: `Queuing ${label} performance…` })
   try {
     const job = await api('/scores/' + encodeURIComponent(source) + '/inspire', request('POST', {
       title: tab.title, composer: tab.composer || '', style: tab.style || '', text: snapshot, revision: tab.revision, model, agent_thread: agentThread,
@@ -668,7 +670,7 @@ async function generatePerformance(signature, model = 'published', agentThread, 
       await new Promise(resolve => setTimeout(resolve, 1500))
       if (account.value?.id !== owner) return
       result = await api('/inspire/' + job.id)
-      synthesis.value.status = result.status === 'running' ? `${label} is rendering this score…` : `${label} request queued…`
+      synthesisJobs.get(synthesisId).status = result.status === 'running' ? `${label} is rendering this score…` : `${label} request queued…`
     } while (result.status === 'queued' || result.status === 'running')
     if (result.status !== 'ready') throw new Error(result.error || 'INSPIRE could not render this score.')
     await loadLibrary()
@@ -698,7 +700,7 @@ async function generatePerformance(signature, model = 'published', agentThread, 
       throw error
     }
   } finally {
-    synthesis.value = null
+    synthesisJobs.delete(synthesisId)
   }
 }
 
@@ -1488,14 +1490,13 @@ onBeforeUnmount(() => {
         </PlaybackControls>
         <AssistantChat v-if="reader && current && (!linkedScore || linkedScore === scoreAssistantResource)" ref="scoreAssistant" :key="scoreAssistantResource"
           :mode="scoreAssistantMode" :endpoint="scoreAssistantEndpoint" :guidance="current.title"
-          :text="current.text" :revision="current.revision" :ready="ready" :dirty="current.dirty" :busy="busy || Boolean(synthesis)"
+          :text="current.text" :revision="current.revision" :ready="ready" :dirty="current.dirty" :busy="busy"
           :dock="assistantDock" :open="assistantOpen" :expanded="assistantExpanded" :selected-thread="scoreAgentThread"
           :resource-title="current.title"
           :preview="melodyRoute ? null : current.agentPreview" :commit-suggestion="commitScoreSuggestion"
           :render-performance="(signature, thread, confirmed) => generatePerformance(signature, 'published', thread, confirmed)"
           @toggle="toggleAssistant" @expand="assistantExpanded = !assistantExpanded" @thread="handleScoreAgentState"
           @open-agent="selectAgentThread" @deleted="clearDeletedThread"
-          :synthesis-status="synthesis?.key === current.key ? synthesis.status : undefined"
           :custom-composer="!melodyRoute && annotationChatOpen"
           @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" @open-score="openOmrScore">
           <template v-if="!melodyRoute" #actions>
@@ -1534,9 +1535,10 @@ onBeforeUnmount(() => {
         <button class="icon-button" type="button" title="Close recordings" aria-label="Close recordings" @click="recordingsDialog.close()"><X :size="18" /></button>
       </div>
       <div v-if="readerRoute && current" class="recording-synthesis">
-        <button type="button" class="secondary" :disabled="!rendered || busy || Boolean(synthesis) || Boolean(current.agentPreview)"
+        <button type="button" class="secondary" :disabled="!rendered || busy || Boolean(current.agentPreview)"
           @click="generatePerformance(undefined, 'v1')"><AudioLines :size="17" /> Synthesize with INSPIRE V1</button>
-        <p v-if="synthesis" role="status">{{ synthesis.status }}</p>
+        <p v-if="currentSynthesis.length > 1" role="status">{{ currentSynthesis.length }} synthesis requests in progress…</p>
+        <p v-else-if="currentSynthesis.length" role="status">{{ currentSynthesis[0].status }}</p>
         <p v-else-if="recordingNotice" role="status">{{ recordingNotice }}</p>
         <p v-else>{{ current.writable && !current.dirty ? 'Saves a new recording with this score in My Library.' : 'Saves the recording with a private copy of the current score in My Library.' }}</p>
       </div>

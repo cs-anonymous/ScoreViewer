@@ -9,7 +9,7 @@ const props = defineProps({
   endpoint: String, pageNumber: Number, totalPages: Number, prompt: { type: String, default: '' },
   text: String, revision: String, ready: Boolean, dirty: Boolean, busy: Boolean, preview: Object, review: Object,
   mode: { type: String, default: 'omr' }, guidance: String,
-  renderPerformance: Function, synthesisStatus: String, commitSuggestion: Function,
+  renderPerformance: Function, commitSuggestion: Function,
   customComposer: Boolean, dock: Object, open: Boolean, expanded: Boolean, standalone: Boolean, retryRecognition: Boolean,
   selectedThread: String, resourceTitle: String,
 })
@@ -355,7 +355,7 @@ watch([() => props.ready, () => props.text], maybePreview)
 watch(() => props.review?.pages?.map(page => page.status).join(','), () => {
   if (visible.value) void readState()
 })
-watch([() => state.value?.messages, delta, activity, () => props.synthesisStatus], async () => {
+watch([() => state.value?.messages, delta, activity], async () => {
   await nextTick()
   if (transcript.value) transcript.value.scrollTop = transcript.value.scrollHeight
 }, { deep: true })
@@ -410,7 +410,6 @@ onBeforeUnmount(() => {
         </ul>
         <div v-if="delta" class="agent-bubble agent-markdown" data-role="assistant" @click="clickMessage" v-html="renderAgentMarkdown(delta)" />
         <p v-else-if="pending && !activity.length" role="status">Waiting for MuseAgent…</p>
-        <p v-if="synthesisStatus" role="status">{{ synthesisStatus }}</p>
         <p v-if="standalone && activeReview" role="status">
           {{ activeReview.pages.filter(page => ['changed', 'unchanged'].includes(page.status)).length }} /
           {{ activeReview.pages.length }} pages reviewed · {{ activeReview.status }}

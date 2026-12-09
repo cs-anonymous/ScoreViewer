@@ -4,7 +4,6 @@ import asyncio
 import json
 from collections import Counter
 from io import BytesIO
-from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import HTTPException
@@ -115,10 +114,6 @@ def numbered_source(draft):
     return '\n'.join(f'{number}| {line}' for number, line in enumerate(draft.split('\n'), 1))
 
 
-def proofread(image: Path, number, draft, conversation, *, project_pages=False):
-    return asyncio.run(propose_kern(image, number, draft, conversation, project_pages=project_pages))
-
-
 async def propose_kern(image, number, draft, conversation, *, project_pages=False, annotations=None, emit=None):
     if image:
         instructions = PROMPT + (
@@ -143,7 +138,7 @@ async def propose_kern(image, number, draft, conversation, *, project_pages=Fals
         if annotations:
             prompt.append(annotation_context(annotations))
     return await run_agent(instructions, prompt, conversation.history, output_type=AssistantReply,
-                           output_tool='propose_kern', vision=bool(image), emit=emit)
+                           output_tool='propose_kern', vision=bool(image), emit=emit, retries=0 if project_pages else 2)
 
 
 async def locate_in_score(draft, question, history, emit):

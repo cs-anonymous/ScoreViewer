@@ -1,5 +1,6 @@
 """Persistent, page-by-page proofreading and atomic application of a project review."""
 
+import asyncio
 import logging
 import re
 from unicodedata import normalize
@@ -9,12 +10,13 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
 from .agent_context import context_window
-from .omr_assistant import AssistantRequest, ChatText, available, proofread
+from .omr_assistant import AssistantRequest, ChatText, available, propose_kern
 from .omr_chat import ReviewRange
 
 
 LOG = logging.getLogger(__name__)
 ACTIVE = {'queued', 'running'}
+REVIEW_RETRIES = 3
 PAGE_RANGES = (
     re.compile(r'(?<![\d\-–—])(\d{1,4})\s*页?\s*(?:[-–—~]|到|至)\s*第?\s*(\d{1,4})\s*页'),
     re.compile(r'\bpages?\s+(\d{1,4})\s*(?:[-–—~]|to|through)\s*(?:page\s+)?(\d{1,4})\b', re.I),
@@ -185,8 +187,8 @@ class ProjectReviews:
             db.executemany('INSERT INTO project_review_pages (job,number,revision) VALUES (?,?,?)', (
                 (key, page['number'], self.page_details(page)['revision']) for page in pages
             ))
-            self.record_activity(db, key, owner, f'已提交第 {start}–{end} 页，等待逐页对照原谱。')
-        self.jobs.wake.set()
+            self.record_activity(db, key, owner, f'已提交第 {start}–{end} 页，等待并行校订。')
+        self.jobs.notify()
         with self.jobs.database() as db:
             return self.summary(db, key)
 
@@ -209,7 +211,7 @@ class ProjectReviews:
             """, ((self.page_details(page)['revision'], key, page['number']) for page in self.score_pages(db, key)))
             db.execute("UPDATE project_reviews SET status='queued', thread=?, agent_run=? WHERE job=?", (thread, resumed, key))
             self.record_activity(db, key, owner, '已恢复校订，继续处理剩余页面。')
-        self.jobs.wake.set()
+        self.jobs.notify()
 
     def discard(self, key, owner):
         with self.jobs.database() as db:
@@ -220,6 +222,7 @@ class ProjectReviews:
                 self.record_activity(db, key, owner, '已撤回本轮项目校订。')
                 self.jobs.chat.store.complete(db, run['agent_run'], run['thread'])
                 db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
+        self.jobs.notify()
 
     def apply(self, key, owner):
         with self.jobs.database() as db:
@@ -254,47 +257,48 @@ class ProjectReviews:
             self.record_activity(db, key, owner, outcome)
             db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
 
-    def process_next(self):
+    def recover_pages(self):
         with self.jobs.database() as db:
-            db.execute('BEGIN IMMEDIATE')
-            entry = db.execute("""
-                SELECT p.rowid AS work_id, p.job, p.number, p.revision, p.status, r.prompt,
-                    r.id AS run_id, r.thread, r.agent_run, j.owner
+            db.execute("""
+                UPDATE project_review_pages SET status='queued'
+                WHERE status='running' AND job IN (SELECT job FROM project_reviews WHERE status IN ('queued','running'))
+            """)
+
+    def pending_pages(self):
+        with self.jobs.database() as db:
+            return db.execute("""
+                SELECT p.job, p.number, p.revision, r.prompt, r.thread, r.agent_run, j.owner
                 FROM project_review_pages p JOIN project_reviews r ON r.job=p.job
                 JOIN jobs j ON j.id=p.job
                 WHERE r.status IN ('queued','running') AND p.status IN ('queued','running')
-                ORDER BY r.rowid, p.number LIMIT 1
-            """).fetchone()
-            if not entry:
-                return False
+                ORDER BY r.rowid, p.number
+            """).fetchall()
+
+    async def process_page(self, entry):
+        with self.jobs.database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            claimed = db.execute("""
+                UPDATE project_review_pages SET status='running'
+                WHERE job=? AND number=? AND status IN ('queued','running')
+                AND EXISTS (SELECT 1 FROM project_reviews WHERE job=? AND agent_run=? AND status IN ('queued','running'))
+            """, (entry['job'], entry['number'], entry['job'], entry['agent_run']))
+            if not claimed.rowcount:
+                return
             db.execute("UPDATE project_reviews SET status='running' WHERE job=?", (entry['job'],))
-            db.execute("UPDATE project_review_pages SET status='running' WHERE rowid=?", (entry['work_id'],))
-            if entry['status'] == 'queued':
-                self.record_activity(db, entry['job'], entry['owner'], '正在对照原谱与 Kern。', entry['number'])
             page = db.execute('SELECT * FROM pages WHERE job=? AND number=?',
                               (entry['job'], entry['number'])).fetchone()
         details = self.page_details(page)
         base = kern = message = None
         status = 'unchanged'
-        pause = False
         try:
             if entry['revision'] != details['revision']:
                 raise HTTPException(409, 'This page changed after review began. Restart the project review to use the latest draft.')
-            base = self.jobs.prepare_chat_kern(details['text'])
-            image = self.jobs.root / entry['job'] / f"page-{entry['number']}.png"
-            saved = AssistantRequest(question=entry['prompt'], kern=base)
-            window = context_window.set(self.jobs.context_window_for(entry['owner']))
-            try:
-                reply = proofread(image, entry['number'], base, saved, project_pages=True)
-            finally:
-                context_window.reset(window)
-            message = reply.message
-            if reply.kern and reply.kern.rstrip('\n') != base.rstrip('\n'):
-                self.jobs.validate_chat_kern(reply.kern)
-                kern, status = reply.kern, 'changed'
+            base = await asyncio.to_thread(self.jobs.prepare_chat_kern, details['text'])
+            message, kern = await self.review_page(entry, base)
+            if kern is not None:
+                status = 'changed'
         except HTTPException as exc:
             message, status = str(exc.detail), 'failed'
-            pause = exc.status_code in {429, 503, 504}
         except ValidationError:
             message, status = 'This page is too large for the proofreading model.', 'failed'
         except Exception:
@@ -304,22 +308,22 @@ class ProjectReviews:
             db.execute('BEGIN IMMEDIATE')
             result = db.execute("""
                 UPDATE project_review_pages SET status=?, base=?, kern=?, message=?
-                WHERE rowid=? AND job=? AND number=? AND status='running'
-                AND EXISTS (SELECT 1 FROM project_reviews WHERE job=? AND id=?)
-            """, (status, base, kern, message, entry['work_id'], entry['job'], entry['number'], entry['job'], entry['run_id']))
+                WHERE job=? AND number=? AND status='running'
+                AND EXISTS (SELECT 1 FROM project_reviews WHERE job=? AND agent_run=?)
+            """, (status, base, kern, message, entry['job'], entry['number'], entry['job'], entry['agent_run']))
             if result.rowcount:
                 label = {'changed': '已生成修改', 'unchanged': '校订完成，无改动', 'failed': '校订失败'}[status]
                 self.record_activity(db, entry['job'], entry['owner'], f'{label} · {message}', entry['number'])
                 statuses = [row['status'] for row in db.execute(
                     'SELECT status FROM project_review_pages WHERE job=?', (entry['job'],)
                 )]
-                if pause or not ACTIVE.intersection(statuses):
+                if not ACTIVE.intersection(statuses):
                     final = 'failed' if 'failed' in statuses else 'ready'
                     db.execute('UPDATE project_reviews SET status=? WHERE job=?', (final, entry['job']))
                     done = statuses.count('changed') + statuses.count('unchanged')
                     progress = f'已校订 {done}/{len(statuses)} 页'
                     if final == 'failed':
-                        outcome = f'{progress}。任务已暂停，恢复后将继续处理。'
+                        outcome = f'{progress}。可重新校订失败页面，或应用已完成的页面。'
                     else:
                         outcome = f'{progress}。{statuses.count("changed")} 页有改动，可应用到整个项目。'
                     self.record_activity(db, entry['job'], entry['owner'], outcome)
@@ -328,4 +332,29 @@ class ProjectReviews:
                     """, (entry['job'],)).fetchone()
                     error = f"Page {failure['number']} · {failure['message']}" if failure else None
                     self.jobs.chat.store.complete(db, entry['agent_run'], entry['thread'], error=error)
-        return True
+
+    async def review_page(self, entry, base):
+        image = self.jobs.root / entry['job'] / f"page-{entry['number']}.png"
+        request = AssistantRequest(question=entry['prompt'], kern=base)
+        window = context_window.set(self.jobs.context_window_for(entry['owner']))
+        try:
+            for attempt in range(REVIEW_RETRIES + 1):
+                try:
+                    reply = await propose_kern(image, entry['number'], base, request, project_pages=True)
+                    if reply.kern and reply.kern.rstrip('\n') != base.rstrip('\n'):
+                        await asyncio.to_thread(self.jobs.validate_chat_kern, reply.kern)
+                        return reply.message, reply.kern
+                    return reply.message, None
+                except Exception:
+                    if attempt == REVIEW_RETRIES:
+                        raise
+                    with self.jobs.database() as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        current = db.execute("SELECT 1 FROM project_reviews WHERE job=? AND agent_run=?",
+                                             (entry['job'], entry['agent_run'])).fetchone()
+                        if not current:
+                            raise asyncio.CancelledError
+                        self.record_activity(db, entry['job'], entry['owner'],
+                                             f'校订失败，开始第 {attempt + 1}/{REVIEW_RETRIES} 次重试。', entry['number'])
+        finally:
+            context_window.reset(window)

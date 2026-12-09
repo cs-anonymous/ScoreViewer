@@ -1,0 +1,167 @@
+import asyncio
+from collections import Counter
+from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier, Event
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import patch
+
+from fastapi import HTTPException
+from pydantic_ai.messages import ModelResponse
+
+from . import agent_model
+from .inspire import InspireJobs
+from .omr import OmrJobs
+from .omr_assistant import AssistantReply
+from .omr_engine import recognize_pages
+
+
+class ModelConcurrencyTests(IsolatedAsyncioTestCase):
+    async def test_stream_and_nonstream_requests_share_ten_slots(self):
+        release = asyncio.Event()
+        full = asyncio.Event()
+        running = peak = 0
+
+        @asynccontextmanager
+        async def model_call():
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            if running == 10:
+                full.set()
+            try:
+                await release.wait()
+                yield
+            finally:
+                running -= 1
+
+        async def request(*args):
+            async with model_call():
+                return ModelResponse(parts=[])
+
+        @asynccontextmanager
+        async def stream(*args):
+            async with model_call():
+                yield SimpleNamespace(_request_start_ns=None)
+
+        model = object.__new__(agent_model.OpenAIResponsesModel)
+        model.__dict__['profile'] = {}
+
+        async def consume():
+            async with model.request_stream([], None, None):
+                pass
+
+        with (patch.object(agent_model, 'llm_slots', asyncio.Semaphore(agent_model.LLM_CONCURRENCY)),
+              patch.object(agent_model.ResponsesModel, 'request', request),
+              patch.object(agent_model.ResponsesModel, 'request_stream', stream)):
+            tasks = [asyncio.create_task(consume() if i % 2 else model.request([], None, None)) for i in range(16)]
+            try:
+                await asyncio.wait_for(full.wait(), 2)
+                self.assertEqual(running, 10)
+            finally:
+                release.set()
+                await asyncio.gather(*tasks)
+        self.assertEqual(peak, 10)
+
+
+class ReviewConcurrencyTests(IsolatedAsyncioTestCase):
+    async def test_pages_overlap_and_only_failed_pages_retry(self):
+        with TemporaryDirectory() as root:
+            jobs = OmrJobs(Path(root), str, None, None)
+            key = 'a' * 32
+            attempts = Counter()
+            all_started = asyncio.Event()
+
+            async def review(image, number, base, request, **kwargs):
+                attempts[number] += 1
+                if len(attempts) == 3:
+                    all_started.set()
+                await asyncio.wait_for(all_started.wait(), 2)
+                if number == 2 or (number == 3 and attempts[number] < 4):
+                    raise HTTPException(503, 'Test model unavailable')
+                return AssistantReply(message='Checked')
+
+            with (patch('server.omr_review.available', return_value=True),
+                  patch('server.omr_review.propose_kern', side_effect=review),
+                  patch.object(jobs, 'prepare_chat_kern', side_effect=str)):
+                jobs.start()
+                try:
+                    with jobs.database() as db:
+                        db.execute("INSERT INTO jobs (id,filename,status,created_at,title,owner) VALUES (?,'x.pdf','ready','','x','alice')", (key,))
+                        db.executemany("INSERT INTO pages (job,number,status,generated) VALUES (?,?,'ready','**kern')",
+                                       ((key, page) for page in range(1, 4)))
+                    jobs.reviews.start(key, 'alice', 'Review pages')
+
+                    async def finished():
+                        while True:
+                            with jobs.database() as db:
+                                result = jobs.reviews.summary(db, key)
+                            if result['status'] == 'failed':
+                                return result
+                            await asyncio.sleep(.01)
+
+                    result = await asyncio.wait_for(finished(), 5)
+                    self.assertEqual([p['status'] for p in result['pages']], ['unchanged', 'failed', 'unchanged'])
+                    self.assertEqual(attempts, {1: 1, 2: 4, 3: 4})
+                finally:
+                    await jobs.close()
+
+
+class RecognitionConcurrencyTests(IsolatedAsyncioTestCase):
+    async def test_all_pages_start_independent_processes(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            runtime = directory / 'transcoda/inference/runtime.py'
+            runtime.parent.mkdir(parents=True)
+            runtime.touch()
+            pages = list(range(1, 13))
+            started = []
+            all_started = asyncio.Event()
+            completed = {}
+
+            async def launch(python, flag, script, workdir, number, **kwargs):
+                started.append(int(number))
+                if len(started) == len(pages):
+                    all_started.set()
+
+                class Worker:
+                    returncode = 0
+
+                    async def communicate(self):
+                        await asyncio.wait_for(all_started.wait(), 2)
+                        return f'{{"page":{number},"text":"Kern"}}'.encode(), None
+
+                return Worker()
+
+            with (patch.dict('os.environ', {'SCOREVIEWER_TRANSCODA_DIR': root}),
+                  patch('server.omr_engine.asyncio.create_subprocess_exec', side_effect=launch)):
+                await recognize_pages(directory, pages, lambda page, text, error: completed.update({page: (text, error)}))
+            self.assertCountEqual(started, pages)
+            self.assertEqual(completed, dict.fromkeys(pages, ('Kern', None)))
+
+
+class SynthesisConcurrencyTests(TestCase):
+    def test_same_account_can_start_two_renderers(self):
+        jobs = InspireJobs()
+        overlapping = Barrier(2, timeout=2)
+        all_saved = Event()
+        saved = []
+
+        def render(*args):
+            overlapping.wait()
+            return 1
+
+        def save(key, directory):
+            saved.append(key)
+            if len(saved) == 2:
+                all_saved.set()
+            return 'score'
+
+        with (patch('server.inspire.configuration', return_value=True),
+              patch('server.inspire.render', side_effect=render)):
+            first = jobs.start('alice', 'Kern', save, model='published', labels={})
+            second = jobs.start('alice', 'Kern', save, model='published', labels={})
+            self.assertTrue(all_saved.wait(3))
+        self.assertCountEqual(saved, [first['id'], second['id']])

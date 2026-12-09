@@ -260,7 +260,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await omr.chat.close()
-        omr.close()
+        await omr.close()
 
 
 app = FastAPI(title='NotaDance', lifespan=lifespan)

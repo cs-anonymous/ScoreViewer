@@ -8,7 +8,6 @@ import re
 import shutil
 import sqlite3
 import subprocess
-import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -110,8 +109,8 @@ class OmrJobs:
         self.export_score = export_score
         self.owner_for = owner_for
         self.context_window_for = context_window_for
-        self.wake = threading.Event()
-        self.stop = threading.Event()
+        self.wake = asyncio.Event()
+        self.loop = None
         self.chat = OmrChat(AgentStore(self.database), self.prepare_chat_kern, self.validate_chat_kern, self.root,
                            context_window_for)
         self.reviews = ProjectReviews(self, page_details)
@@ -194,14 +193,17 @@ class OmrJobs:
     def start(self):
         self.prepare_database()
         self.chat.recover()
-        self.stop.clear()
-        self.thread = threading.Thread(target=self.run_queue, name='scoreviewer-omr', daemon=True)
-        self.thread.start()
+        self.loop = asyncio.get_running_loop()
+        self.worker = asyncio.create_task(self.run_queue(), name='scoreviewer-omr')
 
-    def close(self):
-        self.stop.set()
-        self.wake.set()
-        self.thread.join(timeout=1)
+    async def close(self):
+        self.worker.cancel()
+        await asyncio.gather(self.worker, return_exceptions=True)
+        self.loop = None
+
+    def notify(self):
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(self.wake.set)
 
     @staticmethod
     def find_job(db, key, owner):
@@ -300,7 +302,7 @@ class OmrJobs:
         except Exception:
             shutil.rmtree(directory)
             raise
-        self.wake.set()
+        self.notify()
         return self.job_details(key, owner)
 
     def original(self, key: str, request: Request):
@@ -542,7 +544,7 @@ class OmrJobs:
                 raise HTTPException(409, 'Only failed tasks can be retried.')
             db.execute("UPDATE pages SET status = 'queued', error = NULL WHERE job = ? AND status = 'failed'", (key,))
             db.execute("UPDATE jobs SET status = 'queued', error = NULL WHERE id = ?", (key,))
-        self.wake.set()
+        self.notify()
         return self.job_details(key, owner)
 
     def export(self, key: str, metadata: ExportScore, request: Request):
@@ -583,37 +585,86 @@ class OmrJobs:
             db.execute("UPDATE jobs SET status = ?, error = CASE WHEN ? = 'ready' THEN NULL ELSE error END WHERE id = ?",
                        (status, status, key))
 
-    def run_queue(self):
+    async def run_queue(self):
         lock = FileLock(self.root / 'worker.lock', timeout=0)
-        while not self.stop.is_set():
-            self.wake.clear()
+        while True:
             try:
-                with lock:
-                    if not self.stop.is_set() and (self.process_next() or self.reviews.process_next()):
-                        continue
+                lock.acquire()
+                break
             except Timeout:
-                pass
-            except Exception:
-                LOG.exception('OMR queue failed')
-            self.wake.wait(1)
+                await asyncio.sleep(1)
 
-    def process_next(self):
+        recognitions = {}
+        reviews = {}
+        try:
+            self.reviews.recover_pages()
+            while True:
+                self.wake.clear()
+                try:
+                    self.dispatch_jobs(recognitions, reviews)
+                except Exception:
+                    LOG.exception('OMR queue failed')
+                    await asyncio.sleep(1)
+                    continue
+                try:
+                    await asyncio.wait_for(self.wake.wait(), timeout=1)
+                except TimeoutError:
+                    pass
+        finally:
+            tasks = [*recognitions.values(), *reviews.values()]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            lock.release()
+
+    def dispatch_jobs(self, recognitions, reviews):
+        def start(tasks, key, run):
+            task = asyncio.create_task(run)
+            tasks[key] = task
+
+            def finished(task):
+                tasks.pop(key, None)
+                if not task.cancelled() and (error := task.exception()):
+                    LOG.error('OMR task %s failed', key, exc_info=error)
+                self.wake.set()
+
+            task.add_done_callback(finished)
+
+        with self.database() as db:
+            jobs = db.execute("SELECT id FROM jobs WHERE status IN ('queued','running') ORDER BY created_at").fetchall()
+        for job in jobs:
+            key = job['id']
+            if key not in recognitions:
+                start(recognitions, key, self.recognize_project(key))
+        rows = self.reviews.pending_pages()
+        active = {(row['agent_run'], row['number']) for row in rows}
+        for key, task in reviews.items():
+            if key not in active:
+                task.cancel()
+        for row in rows:
+            key = (row['agent_run'], row['number'])
+            if key not in reviews:
+                start(reviews, key, self.reviews.process_page(row))
+
+    async def recognize_project(self, key):
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
-            job = db.execute("""
-                SELECT * FROM jobs WHERE status IN ('queued', 'running')
-                ORDER BY (status = 'running') DESC, created_at LIMIT 1
-            """).fetchone()
-            if job is None:
-                return False
-            key = job['id']
-            db.execute("UPDATE jobs SET status = 'running', error = NULL WHERE id = ?", (key,))
+            claimed = db.execute("""
+                UPDATE jobs SET status='running', error=NULL WHERE id=? AND status IN ('queued','running')
+            """, (key,))
+            if not claimed.rowcount:
+                return
             pages = self.page_list(db, key)
 
         directory = self.root / key
         try:
             if not pages:
-                count = stage_source(directory / 'source', directory)
+                staged = asyncio.create_task(asyncio.to_thread(stage_source, directory / 'source', directory))
+                try:
+                    count = await asyncio.shield(staged)
+                except asyncio.CancelledError:
+                    await asyncio.gather(staged, return_exceptions=True)
+                    raise
                 with self.database() as db:
                     db.executemany('INSERT INTO pages (job, number) VALUES (?, ?)',
                                    ((key, number) for number in range(1, count + 1)))
@@ -631,11 +682,13 @@ class OmrJobs:
                 if not text and not error:
                     error = 'Transcoda returned an empty page.'
                 with self.database() as db:
-                    db.execute('UPDATE pages SET status = ?, generated = ?, error = ? WHERE job = ? AND number = ?',
+                    if error:
+                        db.execute('UPDATE jobs SET error=COALESCE(error, ?) WHERE id=?', (error, key))
+                    db.execute("UPDATE pages SET status=?, generated=?, error=? WHERE job=? AND number=? AND status='running'",
                                ('failed' if error else 'ready', text if not error else None, error, key, number))
 
             if pending:
-                recognize_pages(directory, pending, on_page)
+                await recognize_pages(directory, pending, on_page)
         except (RuntimeError, ValueError) as exc:
             self.fail(key, str(exc))
         except Exception:
@@ -646,7 +699,6 @@ class OmrJobs:
                 self.update_job_status(db, key)
                 if self.history_parts(db, key):
                     self.record_history(db, key, 'recognition', only_if_changed=True)
-        return True
 
     def fail(self, key, error):
         with self.database() as db:

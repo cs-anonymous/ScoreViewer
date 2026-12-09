@@ -8,10 +8,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -117,7 +116,6 @@ def saved_alignment(recording, revision, *, read=True):
 
 class InspireJobs:
     def __init__(self):
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='inspire')
         self.lock = Lock()
         self.jobs = {}
 
@@ -126,12 +124,14 @@ class InspireJobs:
         if not config:
             raise HTTPException(503, 'INSPIRE is unavailable on this server.')
         with self.lock:
-            if any(job['status'] in ('queued', 'running') for job in self.jobs.values() if job['owner'] == owner):
-                raise HTTPException(409, 'An INSPIRE performance is already queued or running for your account.')
-            self.jobs = {key: job for key, job in self.jobs.items() if job['owner'] != owner}
             key = uuid4().hex
             self.jobs[key] = {'owner': owner, 'status': 'queued'}
-            self.executor.submit(self.run, key, text, config, save, model, labels)
+            worker = Thread(target=self.run, args=(key, text, config, save, model, labels), name=f'inspire-{key}')
+            try:
+                worker.start()
+            except RuntimeError as exc:
+                del self.jobs[key]
+                raise HTTPException(503, 'Could not start the INSPIRE worker.') from exc
             return {'id': key, 'status': 'queued'}
 
     def status(self, key, owner):

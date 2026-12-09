@@ -1,7 +1,9 @@
 """The Responses model and event adapter used by every MuseAgent operation."""
 
+import asyncio
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import HTTPException
 from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, OpenAIError
@@ -13,13 +15,29 @@ from pydantic_ai import (
 from pydantic_ai import exceptions as ai_error
 from pydantic_ai.capabilities import CompactionThreshold
 from pydantic_ai.messages import CompactionEndEvent, ModelRequest, ModelResponse, UserPromptPart
-from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.models.openai import OpenAIResponsesModel as ResponsesModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from .agent_context import SummarizeContext, compaction_threshold, context_window
 
 
 LOG = logging.getLogger(__name__)
+LLM_CONCURRENCY = 10
+llm_slots = asyncio.Semaphore(LLM_CONCURRENCY)
+
+
+class OpenAIResponsesModel(ResponsesModel):
+    async def request(self, messages, model_settings, model_request_parameters):
+        async with llm_slots:
+            return await super().request(messages, model_settings, model_request_parameters)
+
+    @asynccontextmanager
+    async def request_stream(self, messages, model_settings, model_request_parameters, run_context=None):
+        async with llm_slots:
+            async with super().request_stream(messages, model_settings, model_request_parameters, run_context) as response:
+                yield response
+
+
 TOOL_LABELS = {
     'search_library': 'Search Library metadata',
     'propose_kern': 'Prepare Kern changes',
@@ -79,7 +97,7 @@ def provider_error(error, vision):
 
 
 async def run_agent(instructions, prompt, history=(), *, output_type=str, output_tool=None,
-                    tools=(), vision=False, emit=None, max_tokens=None):
+                    tools=(), vision=False, emit=None, max_tokens=None, retries=2):
     if not available():
         raise HTTPException(503, 'MuseAgent has no model configured.')
     messages = [
@@ -99,7 +117,7 @@ async def run_agent(instructions, prompt, history=(), *, output_type=str, output
                 settings['max_tokens'] = max_tokens
             window = context_window.get()
             effective_window = min(window, model.context_window or window)
-            agent = Agent(model, instructions=instructions, output_type=output, tools=tools, retries=2,
+            agent = Agent(model, instructions=instructions, output_type=output, tools=tools, retries=retries,
                           model_settings=settings, capabilities=[
                               CompactionThreshold(tokens=max(1, compaction_threshold(effective_window))), SummarizeContext(),
                           ])

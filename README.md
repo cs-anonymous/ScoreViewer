@@ -59,7 +59,7 @@ If this installation contains personal scores or OMR tasks created before accoun
 
 Open [OMR](http://127.0.0.1:8765/omr) to upload a PDF, PNG, JPEG, or WebP. Each upload has a persistent task URL and page-by-page progress. The original, editable **Kern**, and rendered score are visible together. Choose **Save draft** or **Mark reviewed** when you finish editing. Failed pages can be retried or corrected manually. **Export to Library** saves a single editable Humdrum score with the source page breaks and opens it in Reader. Later exports create separate copies when their content or metadata changes.
 
-The server stores originals, page previews, recognition results, and corrections in `data/omr/`. Files may be up to 50 MiB, with up to 100 pages per PDF. Install Poppler (`pdfinfo` and `pdftoppm`) for PDF uploads.
+The server stores originals, page previews, recognition results, and corrections in `data/omr/`. Files may be up to 50 MiB, with up to 100 pages per PDF. Install Poppler (`pdfinfo` and `pdftoppm`) for PDF uploads. Each pending page starts its own Transcoda process, and each INSPIRE synthesis runs independently. Neither task type has an application concurrency cap.
 
 Set up the [Transcoda V2.1 inference environment](https://github.com/btrkeks/transcoda#quickstart) in an adjacent `transcoda` checkout. NotaDance runs recognition locally using that checkout's `.venv` when available. The worker uses CPU by default and can be configured with:
 
@@ -75,7 +75,7 @@ The published Transcoda weights are licensed under [CC BY-NC 4.0](https://huggin
 
 ### OMR assistant
 
-**Review pages** opens the assistant with editable instructions. Choose **Page range** to select the first and last pages, or specify a range such as “only review pages 1–6” in a project request. Choose the current page to request a single-page revision. For a question about the current page, use the regular chat composer. Select **Send** to start. The server compares saved Kern and the original image for each selected page in order. If the review pauses, resume it or apply the completed pages and end the review.
+**Review pages** opens the assistant with editable instructions. Choose **Page range** to select the first and last pages, or specify a range such as “only review pages 1–6” in a project request. Choose the current page to request a single-page revision. For a question about the current page, use the regular chat composer. Select **Send** to start. The server compares each page’s saved Kern and original image in parallel. Review, editing, chat, and context compaction share 10 concurrent model requests. A failed page gets up to three immediate retries. After the other pages finish, you can retry any failed pages or apply the completed pages.
 
 Proposed changes appear in the editor and rendered score as each page finishes, with green added lines and red deleted lines. **Apply to project** saves the reviewed pages in one transaction. Draft edits stay available while switching pages. **Save all drafts** saves them together. The export dialog accepts a range of recognized pages, even while recognition is still running.
 

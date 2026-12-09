@@ -88,7 +88,7 @@ const canApplyReview = computed(() => projectDone.value > 0 && !projectActive.va
 const projectChanges = computed(() => projectReview.value?.pages.filter(item => item.status === 'changed').length ?? 0)
 const projectFailure = computed(() => projectPage.value?.status === 'failed' ? projectPage.value :
   projectReview.value?.pages.find(item => item.status === 'failed'))
-const reviewingPage = computed(() => projectReview.value?.pages.find(item => item.status === 'running'))
+const reviewingPages = computed(() => projectReview.value?.pages.filter(item => item.status === 'running') ?? [])
 const proofreadingNote = computed(() => projectPage.value?.message || agentPreview.value?.message ||
   drafts.value.get(selectedPage.value)?.proofreading_note || page.value?.proofreading_note)
 const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Changes available', unchanged: 'No changes', failed: 'Review needs attention' }
@@ -810,9 +810,9 @@ onBeforeUnmount(() => {
           </span>
           <p role="status">
             {{ projectDone }} / {{ projectReview.pages.length }} pages reviewed · {{ projectChanges }} with changes
-            <span v-if="reviewingPage"> · Comparing page {{ reviewingPage.number }} with the original</span>
-            <span v-else-if="projectActive"> · Waiting for the next page</span>
-            <span v-else-if="projectPaused"> · Paused</span>
+            <span v-if="reviewingPages.length"> · {{ reviewingPages.length }} in progress</span>
+            <span v-else-if="projectActive"> · Waiting to start</span>
+            <span v-else-if="projectPaused"> · {{ projectReview.pages.length - projectDone }} failed</span>
             <span v-else> · Ready to apply</span>
           </p>
           <p v-if="projectFailure" class="omr-problem" role="alert">Page {{ projectFailure.number }} · {{ projectFailure.message }}</p>
