@@ -366,7 +366,12 @@ class OmrJobs:
             return self.chat.submit(context, conversation.thread, 'transcoda', 'Retry Transcoda recognition',
                                     recognize, require_model=False)
 
-        return await self.chat.send(context, conversation)
+        def write_kern(kern, message):
+            correction = PageCorrection(text=kern, base=context.kern, revision=context.revision,
+                                        action='apply', proofreading_note=message)
+            return self.save(key, number, correction, request)
+
+        return await self.chat.send(context, conversation, write_kern=write_kern)
 
     def chat_state(self, key: str, number: int, request: Request, thread: str | None = None):
         state = self.chat.state(self.chat_context(key, number, request), thread)
@@ -456,8 +461,13 @@ class OmrJobs:
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
             job = self.find_job(db, key, owner)
-            if job['status'] in ('queued', 'running') or self.reviews.summary(db, key):
+            review = self.reviews.summary(db, key)
+            if job['status'] in ('queued', 'running') or (
+                review and (not review['auto_apply'] or review['status'] in ('queued', 'running'))
+            ):
                 raise HTTPException(409, 'Finish recognition and apply or discard the pending review before restoring.')
+            if review:
+                db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
             snapshot = history.restore_snapshot(db, key, restore)
             parts = history.snapshot_parts(db, snapshot)
             self.record_history(db, key, 'before', only_if_changed=True)

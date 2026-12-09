@@ -80,6 +80,8 @@ class ProjectReviews:
             db.execute('ALTER TABLE project_reviews ADD COLUMN thread TEXT REFERENCES agent_threads(id)')
         if 'agent_run' not in columns:
             db.execute('ALTER TABLE project_reviews ADD COLUMN agent_run TEXT REFERENCES agent_runs(id)')
+        if 'auto_apply' not in columns:
+            db.execute('ALTER TABLE project_reviews ADD COLUMN auto_apply INTEGER NOT NULL DEFAULT 0')
         self.narrow_existing_reviews(db)
 
     def narrow_existing_reviews(self, db):
@@ -124,7 +126,7 @@ class ProjectReviews:
 
     @staticmethod
     def summary(db, key):
-        run = db.execute('SELECT id, status, prompt, thread, agent_run FROM project_reviews WHERE job = ?', (key,)).fetchone()
+        run = db.execute('SELECT id, status, prompt, thread, agent_run, auto_apply FROM project_reviews WHERE job = ?', (key,)).fetchone()
         if not run:
             return None
         pages = db.execute("""
@@ -137,7 +139,7 @@ class ProjectReviews:
         row = db.execute("""
             SELECT p.revision, p.base, p.kern FROM project_review_pages p
             JOIN project_reviews r ON r.job = p.job
-            WHERE p.job = ? AND p.number = ? AND p.status = 'changed'
+            WHERE p.job = ? AND p.number = ? AND p.status = 'changed' AND r.auto_apply=0
         """, (key, number)).fetchone()
         return dict(row) if row else None
 
@@ -170,6 +172,9 @@ class ProjectReviews:
             start, end = page_bounds(prompt, page_range, len(pages))
             pages = [page for page in pages if start <= page['number'] <= end]
             existing = self.summary(db, key)
+            if existing and existing['auto_apply'] and existing['status'] not in ACTIVE:
+                db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
+                existing = None
             if existing:
                 numbers = [page['number'] for page in existing['pages']]
                 if existing['thread'] == thread and existing['prompt'] == prompt and numbers == list(range(start, end + 1)):
@@ -182,7 +187,7 @@ class ProjectReviews:
             thread = thread or store.scoped_thread(db, owner, 'omr', key, 'OMR conversation')['id']
             run_id = uuid4().hex
             store.begin_run(db, run_id, thread, 'review', 0, prompt)
-            db.execute("INSERT INTO project_reviews (job,id,prompt,status,thread,agent_run) VALUES (?,?,?,'queued',?,?)",
+            db.execute("INSERT INTO project_reviews (job,id,prompt,status,thread,agent_run,auto_apply) VALUES (?,?,?,'queued',?,?,1)",
                        (key, uuid4().hex, prompt, thread, run_id))
             db.executemany('INSERT INTO project_review_pages (job,number,revision) VALUES (?,?,?)', (
                 (key, page['number'], self.page_details(page)['revision']) for page in pages
@@ -197,7 +202,7 @@ class ProjectReviews:
             db.execute('BEGIN IMMEDIATE')
             self.jobs.find_job(db, key, owner)
             run = self.summary(db, key)
-            if not run or run['status'] != 'failed':
+            if not run or run['status'] not in ('failed', 'stopped'):
                 raise HTTPException(409, 'There is no paused project review to resume.')
             if not available():
                 raise HTTPException(503, 'The OMR assistant has no vision model configured.')
@@ -207,7 +212,7 @@ class ProjectReviews:
             store.begin_run(db, resumed, thread, 'review', 0)
             db.executemany("""
                 UPDATE project_review_pages SET revision=?, status='queued', message=NULL
-                WHERE job=? AND number=? AND status='failed'
+                WHERE job=? AND number=? AND status IN ('failed','stopped')
             """, ((self.page_details(page)['revision'], key, page['number']) for page in self.score_pages(db, key)))
             db.execute("UPDATE project_reviews SET status='queued', thread=?, agent_run=? WHERE job=?", (thread, resumed, key))
             self.record_activity(db, key, owner, '已恢复校订，继续处理剩余页面。')
@@ -219,9 +224,25 @@ class ProjectReviews:
             self.jobs.find_job(db, key, owner)
             run = self.summary(db, key)
             if run:
-                self.record_activity(db, key, owner, '已撤回本轮项目校订。')
+                if not run['auto_apply']:
+                    self.record_activity(db, key, owner, '已撤回本轮项目校订。')
                 self.jobs.chat.store.complete(db, run['agent_run'], run['thread'])
                 db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
+        self.jobs.notify()
+
+    def stop(self, owner, agent_run):
+        with self.jobs.database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            run = db.execute("""
+                SELECT r.job, r.thread FROM project_reviews r JOIN jobs j ON j.id=r.job
+                WHERE r.agent_run=? AND j.owner=? AND r.status IN ('queued','running')
+            """, (agent_run, owner)).fetchone()
+            if run:
+                db.execute("UPDATE project_review_pages SET status='stopped' WHERE job=? AND status IN ('queued','running')",
+                           (run['job'],))
+                db.execute("UPDATE project_reviews SET status='stopped' WHERE job=?", (run['job'],))
+                self.record_activity(db, run['job'], owner, '校订已停止。已完成的页面和校订说明已保留。')
+                self.jobs.chat.store.complete(db, agent_run, run['thread'])
         self.jobs.notify()
 
     def apply(self, key, owner):
@@ -229,7 +250,7 @@ class ProjectReviews:
             db.execute('BEGIN IMMEDIATE')
             self.jobs.find_job(db, key, owner)
             run = self.summary(db, key)
-            if not run or run['status'] not in ('ready', 'failed'):
+            if not run or run['auto_apply'] or run['status'] not in ('ready', 'failed', 'stopped'):
                 raise HTTPException(409, 'Wait until the current review finishes or pauses.')
             by_number = {page['number']: page for page in self.score_pages(db, key)}
             results = db.execute("""
@@ -252,7 +273,7 @@ class ProjectReviews:
                            (result['message'], key, result['number']))
             self.jobs.record_history(db, key, 'apply_project')
             outcome = f'已应用 {changed} 页的改动，保存了 {len(results)} 页的校订说明。'
-            if run['status'] == 'failed':
+            if run['status'] in ('failed', 'stopped'):
                 outcome += '本轮校订已结束。'
             self.record_activity(db, key, owner, outcome)
             db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
@@ -267,7 +288,7 @@ class ProjectReviews:
     def pending_pages(self):
         with self.jobs.database() as db:
             return db.execute("""
-                SELECT p.job, p.number, p.revision, r.prompt, r.thread, r.agent_run, j.owner
+                SELECT p.job, p.number, p.revision, r.prompt, r.thread, r.agent_run, r.auto_apply, j.owner
                 FROM project_review_pages p JOIN project_reviews r ON r.job=p.job
                 JOIN jobs j ON j.id=p.job
                 WHERE r.status IN ('queued','running') AND p.status IN ('queued','running')
@@ -301,13 +322,27 @@ class ProjectReviews:
             message, status = 'Could not review this page.', 'failed'
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
+            if entry['auto_apply'] and status != 'failed':
+                current = db.execute('SELECT * FROM pages WHERE job=? AND number=?',
+                                     (entry['job'], entry['number'])).fetchone()
+                if self.page_details(current)['revision'] != entry['revision']:
+                    status, kern = 'failed', None
+                    message = 'This page changed during review. Review the latest saved Kern.'
             result = db.execute("""
                 UPDATE project_review_pages SET status=?, base=?, kern=?, message=?
                 WHERE job=? AND number=? AND status IN ('queued','running')
                 AND EXISTS (SELECT 1 FROM project_reviews WHERE job=? AND agent_run=?)
             """, (status, base, kern, message, entry['job'], entry['number'], entry['job'], entry['agent_run']))
             if result.rowcount:
-                label = {'changed': '已生成修改', 'unchanged': '校订完成，无改动', 'failed': '校订失败'}[status]
+                if entry['auto_apply'] and status != 'failed':
+                    self.jobs.capture_history(db, entry['job'])
+                    db.execute("""
+                        UPDATE pages SET draft=COALESCE(?,draft), reviewed=1, proofreading_note=?
+                        WHERE job=? AND number=?
+                    """, (kern, message, entry['job'], entry['number']))
+                    self.jobs.record_history(db, entry['job'], 'apply_project', only_if_changed=True)
+                label = {'changed': '已保存修改' if entry['auto_apply'] else '已生成修改',
+                         'unchanged': '校订完成，无改动', 'failed': '校订失败'}[status]
                 self.record_activity(db, entry['job'], entry['owner'], f'{label} · {message}', entry['number'])
                 statuses = [row['status'] for row in db.execute(
                     'SELECT status FROM project_review_pages WHERE job=?', (entry['job'],)
@@ -317,7 +352,9 @@ class ProjectReviews:
                     db.execute('UPDATE project_reviews SET status=? WHERE job=?', (final, entry['job']))
                     done = statuses.count('changed') + statuses.count('unchanged')
                     progress = f'已校订 {done}/{len(statuses)} 页'
-                    if final == 'failed':
+                    if entry['auto_apply']:
+                        outcome = f'{progress}，已保存 {statuses.count("changed")} 页的改动。'
+                    elif final == 'failed':
                         outcome = f'{progress}。可重新校订失败页面，或应用已完成的页面。'
                     else:
                         outcome = f'{progress}。{statuses.count("changed")} 页有改动，可应用到整个项目。'
@@ -335,7 +372,7 @@ class ProjectReviews:
         def mark_running():
             with self.jobs.database() as db:
                 db.execute('BEGIN IMMEDIATE')
-                current = db.execute("SELECT 1 FROM project_reviews WHERE job=? AND agent_run=?",
+                current = db.execute("SELECT 1 FROM project_reviews WHERE job=? AND agent_run=? AND status IN ('queued','running')",
                                      (entry['job'], entry['agent_run'])).fetchone()
                 if not current:
                     raise asyncio.CancelledError
@@ -358,7 +395,7 @@ class ProjectReviews:
                         raise
                     with self.jobs.database() as db:
                         db.execute('BEGIN IMMEDIATE')
-                        current = db.execute("SELECT 1 FROM project_reviews WHERE job=? AND agent_run=?",
+                        current = db.execute("SELECT 1 FROM project_reviews WHERE job=? AND agent_run=? AND status IN ('queued','running')",
                                              (entry['job'], entry['agent_run'])).fetchone()
                         if not current:
                             raise asyncio.CancelledError

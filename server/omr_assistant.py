@@ -125,7 +125,9 @@ async def propose_kern(image, number, draft, conversation, *, project_pages=Fals
         if project_pages:
             instructions += (
                 ' This is one page of a project review. Revise only the supplied page, '
-                'using the instructions that apply to it. Avoid duplicating global metadata on later pages.'
+                'using the instructions that apply to it. Avoid duplicating global metadata on later pages. '
+                'Put the complete corrected Kern in the Kern field for the app to save. Use the message field '
+                'for a short correction note. The app reports the save status.'
             )
         prompt = [f'Original page {number}. Current Kern:\n{draft}\n\nRequest:\n{conversation.question}',
                   await asyncio.to_thread(vision_image, image)]

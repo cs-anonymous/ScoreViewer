@@ -657,7 +657,7 @@ def agent_events(run: str, request: Request, after: int = 0):
 
 @app.post('/api/agent/runs/{run}/cancel', status_code=204)
 async def cancel_agent_run(run: str, request: Request):
-    omr.chat.cancel(accounts.owner(request), run)
+    omr.chat.cancel(accounts.owner(request), run, stop_review=omr.reviews.stop)
     return Response(status_code=204)
 
 

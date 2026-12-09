@@ -10,7 +10,7 @@ import PageProgress from './PageProgress.vue'
 import PlaybackSpeed from './PlaybackSpeed.vue'
 import PlaybackTimeline from './PlaybackTimeline.vue'
 import VersionHistory from './VersionHistory.vue'
-import { kernChanges } from './kernReview.js'
+import { kernChanges, sourceHash } from './kernReview.js'
 import { usePlayback } from './usePlayback.js'
 
 const props = defineProps({
@@ -84,13 +84,14 @@ const projectActive = computed(() => ['queued', 'running'].includes(projectRevie
 const projectPages = computed(() => new Map(projectReview.value?.pages.map(item => [item.number, item])))
 const projectPage = computed(() => projectPages.value.get(selectedPage.value))
 const projectDone = computed(() => projectReview.value?.pages.filter(item => ['changed', 'unchanged'].includes(item.status)).length ?? 0)
-const projectPaused = computed(() => projectReview.value?.status === 'failed')
+const projectPaused = computed(() => ['failed', 'stopped'].includes(projectReview.value?.status))
+const legacyReview = computed(() => projectReview.value && !projectReview.value.auto_apply)
 const canApplyReview = computed(() => projectDone.value > 0 && !projectActive.value && !projectDirty.value && !pendingAction.value)
 const projectFailure = computed(() => projectPage.value?.status === 'failed' ? projectPage.value :
   projectReview.value?.pages.find(item => item.status === 'failed'))
 const proofreadingNote = computed(() => projectPage.value?.message || agentPreview.value?.message ||
   drafts.value.get(selectedPage.value)?.proofreading_note || page.value?.proofreading_note)
-const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Changes available', unchanged: 'No changes', failed: 'Review needs attention' }
+const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Review complete', unchanged: 'No changes', failed: 'Review needs attention', stopped: 'Review stopped' }
 const dirty = computed(() => text.value !== baseline.value)
 const kernSaveStatus = computed(() => (agentPreview.value?.editorText ?? text.value) !== baseline.value
   ? 'Unsaved changes' : page.value?.text ? 'Saved' : '')
@@ -149,7 +150,7 @@ function togglePagePlayback() {
 
 async function request(url, options) {
   const response = await fetch(url, options)
-  if (response.ok) return response.json()
+  if (response.ok) return response.status === 204 ? null : response.json()
   const data = await response.json().catch(() => null)
   const detail = data?.detail
   const fallback = response.status === 413 ? 'The upload exceeds the server’s file size limit.' :
@@ -221,7 +222,7 @@ function resetPage() {
   pageProblem.value = ''
 }
 
-async function getPage() {
+async function getPage(savedBase) {
   pageRequest?.abort()
   const controller = new AbortController()
   pageRequest = controller
@@ -231,6 +232,8 @@ async function getPage() {
   try {
     const result = await request(url, { signal: controller.signal })
     if (controller.signal.aborted) return
+    syncSource()
+    if (savedBase !== undefined && text.value === savedBase) drafts.value.delete(selectedPage.value)
     baseline.value = result.text
     text.value = drafts.value.get(selectedPage.value)?.text ?? baseline.value
     reviewed.value = result.reviewed
@@ -242,6 +245,16 @@ async function getPage() {
   } finally {
     if (!controller.signal.aborted) loadingPage.value = false
   }
+}
+
+async function loadAgentEdit(event) {
+  if (selectedPage.value !== event.page || !page.value || agentPreview.value) return
+  const url = pageUrl.value
+  syncSource()
+  const snapshot = text.value
+  const sameDraft = await sourceHash(snapshot) === event.base_hash
+  if (url !== pageUrl.value || !page.value || agentPreview.value || page.value.revision === event.revision) return
+  await getPage(sameDraft ? snapshot : undefined)
 }
 
 function selectPage(number) {
@@ -276,15 +289,18 @@ async function refresh(background = false) {
     if (!taskId) {
       tasks.value = result
     } else {
-      const previous = projectPage.value?.status
+      const previousReview = projectReview.value?.id
+      const previousStatus = projectPage.value?.status
+      syncSource()
       task.value = result
       if (result.total_pages && selectedPage.value > result.total_pages) selectPage(result.total_pages)
       if (!page.value && !loadingPage.value && ['ready', 'failed'].includes(summary.value?.status)) {
         void getPage()
       } else if (!dirty.value && !pendingAction.value && !loadingPage.value &&
-          (projectPage.value?.status === 'changed') !== (previous === 'changed')) {
-        resetPage()
-        void getPage()
+          (projectPage.value?.status !== previousStatus || projectReview.value?.id !== previousReview) &&
+          (['changed', 'unchanged'].includes(projectPage.value?.status) || previousStatus === 'changed')) {
+        if (agentPreview.value?.project) resetPage()
+        if (!agentPreview.value) void getPage()
       }
     }
     schedulePoll()
@@ -547,10 +563,15 @@ async function updateProject(action) {
   projectProblem.value = ''
   const url = taskUrl.value
   try {
-    const result = await request(url + '/review/' + action, { method: 'POST' })
+    if (action === 'stop') {
+      await request('/api/agent/runs/' + encodeURIComponent(projectReview.value.agent_run) + '/cancel', { method: 'POST' })
+    }
+    const result = action === 'stop'
+      ? await request(url)
+      : await request(url + '/review/' + action, { method: 'POST' })
     if (url !== taskUrl.value) return
     task.value = result
-    if (action === 'apply' || action === 'discard') {
+    if (action === 'apply' || action === 'discard' || action === 'stop') {
       if (!dirty.value) {
         resetPage()
         await getPage()
@@ -607,7 +628,7 @@ async function commitPageSuggestion(review) {
 
 async function restoreProjectVersion(version, head) {
   syncSource()
-  if (projectDirty.value || agentPreview.value || projectReview.value || running.value || pendingAction.value) {
+  if (projectDirty.value || agentPreview.value || legacyReview.value || projectActive.value || running.value || pendingAction.value) {
     throw new Error('Save your drafts and resolve the open review before restoring.')
   }
   pendingAction.value = 'restore'
@@ -625,7 +646,7 @@ async function restoreProjectVersion(version, head) {
 }
 
 function pageColor(item) {
-  if (drafts.value.has(item.number) || projectPages.value.get(item.number)?.status === 'changed' ||
+  if (drafts.value.has(item.number) || (legacyReview.value && projectPages.value.get(item.number)?.status === 'changed') ||
       (item.number === selectedPage.value && (dirty.value || agentPreview.value))) return 'changed'
   if (item.reviewed) return 'reviewed'
   return item.status === 'ready' ? 'ready' : 'pending'
@@ -809,8 +830,9 @@ onBeforeUnmount(() => {
         </div>
         <div class="omr-tools">
           <button v-if="projectPaused" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('retry')">Resume review</button>
-          <button type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('discard')">Discard review</button>
-          <button type="button" class="primary" :disabled="!canApplyReview" @click="updateProject('apply')">
+          <button v-if="projectActive" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('stop')">Stop review</button>
+          <button v-else type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('discard')">{{ legacyReview ? 'Discard review' : 'Dismiss progress' }}</button>
+          <button v-if="legacyReview" type="button" class="primary" :disabled="!canApplyReview" @click="updateProject('apply')">
             {{ projectPaused ? 'Apply completed pages and end review' : 'Apply to project' }}
           </button>
         </div>
@@ -906,11 +928,11 @@ onBeforeUnmount(() => {
           @open-agent="emit('open-agent', $event)" @deleted="emit('deleted', $event)"
           :prompt="defaultReviewPrompt" :dirty="projectDirty" :review="projectReview" :retry-recognition="task.status === 'failed'"
           :preview="agentPreview?.project ? null : agentPreview" @preview="previewAgentDraft" @decide="decideAgentDraft"
-          :commit-suggestion="commitPageSuggestion" @response="refresh(true)" @select-page="selectPage" />
+          :commit-suggestion="commitPageSuggestion" @response="refresh(true)" @page-saved="loadAgentEdit" @select-page="selectPage" />
       </template>
 
       <VersionHistory ref="versionHistory" :key="taskId" :endpoint="taskUrl + '/history'" :title="projectTitle(task)" paged
-        :restore="restoreProjectVersion" :restore-disabled="projectDirty || Boolean(pendingAction || projectReview || agentPreview) || running"
+          :restore="restoreProjectVersion" :restore-disabled="projectDirty || Boolean(pendingAction || legacyReview || projectActive || agentPreview) || running"
         empty-message="History appears after recognition or the first saved correction." />
 
       <dialog ref="exportDialog" aria-labelledby="omr-export-heading">

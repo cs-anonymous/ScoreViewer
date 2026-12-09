@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,9 +10,33 @@ from fastapi import HTTPException
 from .agent_context import context_window
 from .agent_store import automatic_heading, thread_summary
 from .omr import OmrJobs
+from .omr_chat import Context
 
 
 class AgentHistoryTests(IsolatedAsyncioTestCase):
+    async def test_cancel_preserves_streamed_reply(self):
+        with TemporaryDirectory() as root:
+            jobs = OmrJobs(Path(root), str, None, None)
+            jobs.prepare_database()
+            jobs.chat.recover()
+            context = Context('alice', 'general')
+            thread = jobs.chat.state(context)['id']
+            streaming = asyncio.Event()
+
+            async def reply(history, emit):
+                emit('text', text='First')
+                emit('text', text=' second')
+                streaming.set()
+                await asyncio.Future()
+
+            run = jobs.chat.submit(context, thread, 'ask', 'Question', reply, require_model=False)['run']
+            await asyncio.wait_for(streaming.wait(), 2)
+            jobs.chat.cancel('alice', run, stop_review=jobs.reviews.stop)
+            await asyncio.gather(jobs.chat.tasks[run], return_exceptions=True)
+            state = jobs.chat.state(context, thread)
+            self.assertEqual(state['messages'][-1]['text'], 'First second')
+            self.assertEqual(len(state['messages']), 2)
+
     async def test_long_conversation_keeps_a_summary_and_recent_turns(self):
         with TemporaryDirectory() as root:
             jobs = OmrJobs(Path(root), str, None, None)

@@ -15,7 +15,7 @@ const props = defineProps({
   selectedThread: String, resourceTitle: String,
 })
 const emit = defineEmits([
-  'preview', 'decide', 'response', 'select-page', 'locate', 'open-score', 'thread', 'toggle', 'expand', 'open-agent', 'deleted',
+  'preview', 'decide', 'response', 'page-saved', 'select-page', 'locate', 'open-score', 'thread', 'toggle', 'expand', 'open-agent', 'deleted',
 ])
 const operationTitles = { edit: 'Edit', form: 'Form analysis', synthesize: 'Synthesize', review: 'Review pages' }
 const editPrompt = '请按以下要求修改当前乐谱，保留其余记谱内容，并提供可预览的修改建议。\n\n修改要求：'
@@ -59,11 +59,14 @@ const annotationPages = computed(() => {
   }))
 })
 const pending = computed(() => submitting.value || Boolean(run.value))
-const canStop = computed(() => run.value && !['review', 'synthesize', 'transcoda'].includes(state.value?.run?.operation))
+const canStop = computed(() => run.value && !['synthesize', 'transcoda'].includes(state.value?.run?.operation))
 const canChangeThread = computed(() => !(props.busy || deciding.value || submitting.value))
 const stale = computed(() => props.ready && state.value?.suggestion && !props.preview &&
   (state.value.suggestion.base !== props.text || (state.value.suggestion.revision && state.value.suggestion.revision !== props.revision)))
-const projectScope = computed(() => operation.value === 'review' && scope.value !== 'page')
+const projectScope = computed(() => operation.value === 'review')
+const currentReview = computed(() => props.review || activeReview.value)
+const reviewBlocksSend = computed(() => currentReview.value &&
+  (!currentReview.value.auto_apply || ['queued', 'running'].includes(currentReview.value.status)))
 const validRange = computed(() => !projectScope.value || scope.value !== 'range' || (
   Number.isInteger(fromPage.value) && Number.isInteger(throughPage.value) &&
   fromPage.value >= 1 && fromPage.value <= throughPage.value && throughPage.value <= props.totalPages
@@ -75,7 +78,7 @@ const canSend = computed(() => Boolean(input.value.trim() && state.value?.id && 
   !props.busy && validRange.value && input.value.trim().length <= messageLimit.value &&
   (!formEdits.value || (props.revision && !props.dirty && !props.preview)) &&
   (operation.value !== 'edit' || input.value.trim() !== editPrompt) && (projectScope.value ?
-    !props.dirty && !(props.review || activeReview.value) : !requiresScore.value || props.ready)))
+    !props.dirty && !props.preview && !reviewBlocksSend.value : !requiresScore.value || props.ready)))
 const canSynthesize = computed(() => Boolean(props.renderPerformance && state.value?.inspire_available &&
   props.ready && !props.preview && !props.busy && !pending.value && !synthesizing.value))
 
@@ -111,6 +114,7 @@ async function readState() {
     if (result.run?.state === 'running') track(result.run.id)
     else if (result.run?.id !== run.value || !source) {
       run.value = ''
+      delta.value = ''
       if (result.run?.error) problem.value = result.run.error
     }
     maybePreview()
@@ -137,6 +141,7 @@ function track(id) {
       streamedPages.value = { ...event, id, seq: Number(lastEventId) }
     }
     if (event.type === 'text') delta.value += event.text
+    if (event.type === 'page-saved') emit('page-saved', event)
     if (event.type === 'progress' || event.type === 'tool') {
       const label = event.label || event.message
       const entry = { label, status: event.status || '' }
@@ -152,7 +157,6 @@ function track(id) {
     if (event.type === 'done') {
       closeEvents()
       run.value = ''
-      delta.value = ''
       await readState()
       emit('response')
     }
@@ -173,15 +177,17 @@ async function send() {
   submitting.value = true
   problem.value = ''
   input.value = ''
-  const action = operation.value === 'review' && scope.value === 'page' ? 'edit' : operation.value
+  const pageRange = projectScope.value && scope.value !== 'project'
+    ? scope.value === 'page' ? { start_page: props.pageNumber, end_page: props.pageNumber }
+      : { start_page: fromPage.value, end_page: throughPage.value }
+    : undefined
   try {
     const result = await agentApi(endpoint, { method: 'POST', data: {
-      thread, question: formEdits.value ? question + '\n\n' + formAnnotationPrompt : question, operation: action,
+      thread, question: formEdits.value ? question + '\n\n' + formAnnotationPrompt : question, operation: operation.value,
       annotate_form: formEdits.value || undefined,
       kern: requiresScore.value && !projectScope.value ? props.text : undefined,
       revision: !projectScope.value ? props.revision : undefined,
-      page_range: projectScope.value && scope.value === 'range' ?
-        { start_page: fromPage.value, end_page: throughPage.value } : undefined,
+      page_range: pageRange,
     } })
     if (selected.value === thread && props.endpoint === endpoint) {
       track(result.run)

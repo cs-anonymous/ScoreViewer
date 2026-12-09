@@ -82,11 +82,12 @@ class ReviewConcurrencyTests(IsolatedAsyncioTestCase):
                 await asyncio.wait_for(all_started.wait(), 2)
                 if number == 2 or (number == 3 and attempts[number] < 4):
                     raise HTTPException(503, 'Test model unavailable')
-                return AssistantReply(message='Checked')
+                return AssistantReply(message='Checked', kern='**kern\n4c\n*-\n' if number == 1 else None)
 
             with (patch('server.omr_review.available', return_value=True),
                   patch('server.omr_review.propose_kern', side_effect=review),
-                  patch.object(jobs, 'prepare_chat_kern', side_effect=str)):
+                  patch.object(jobs, 'prepare_chat_kern', side_effect=str),
+                  patch.object(jobs, 'validate_chat_kern')):
                 jobs.start()
                 try:
                     with jobs.database() as db:
@@ -104,8 +105,61 @@ class ReviewConcurrencyTests(IsolatedAsyncioTestCase):
                             await asyncio.sleep(.01)
 
                     result = await asyncio.wait_for(finished(), 5)
-                    self.assertEqual([p['status'] for p in result['pages']], ['unchanged', 'failed', 'unchanged'])
+                    self.assertEqual([p['status'] for p in result['pages']], ['changed', 'failed', 'unchanged'])
                     self.assertEqual(attempts, {1: 1, 2: 4, 3: 4})
+                    with jobs.database() as db:
+                        first, failed, third = jobs.reviews.score_pages(db, key)
+                        self.assertEqual(first['draft'], '**kern\n4c\n*-\n')
+                        self.assertIsNone(failed['draft'])
+                        self.assertEqual(third['proofreading_note'], 'Checked')
+                        self.assertEqual(first['reviewed'], 1)
+                finally:
+                    await jobs.close()
+
+    async def test_stop_retains_already_saved_page(self):
+        with TemporaryDirectory() as root:
+            jobs = OmrJobs(Path(root), str, None, None)
+            key = 'a' * 32
+            cancelled = asyncio.Event()
+
+            async def review(image, number, base, request, *, on_model_start, **kwargs):
+                on_model_start()
+                if number == 1:
+                    return AssistantReply(message='Corrected pitch', kern='**kern\n4d\n*-\n')
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled.set()
+
+            async def wait_until_saved():
+                while True:
+                    with jobs.database() as db:
+                        summary = jobs.reviews.summary(db, key)
+                        if [p['status'] for p in summary['pages']] == ['changed', 'running']:
+                            return
+                    await asyncio.sleep(.01)
+
+            with (patch('server.omr_review.available', return_value=True),
+                  patch('server.omr_review.propose_kern', side_effect=review),
+                  patch.object(jobs, 'prepare_chat_kern', side_effect=str)):
+                jobs.start()
+                try:
+                    with jobs.database() as db:
+                        db.execute("INSERT INTO jobs (id,filename,status,created_at,title,owner) VALUES (?,'x.pdf','ready','','x','alice')", (key,))
+                        db.executemany("INSERT INTO pages (job,number,status,generated) VALUES (?,?,'ready',?)",
+                                       [(key, number, '**kern\n4c\n*-\n') for number in (1, 2)])
+                    summary = jobs.reviews.start(key, 'alice', 'Review both pages')
+                    await asyncio.wait_for(wait_until_saved(), 3)
+                    jobs.chat.cancel('alice', summary['agent_run'], stop_review=jobs.reviews.stop)
+                    await asyncio.wait_for(cancelled.wait(), 3)
+                    with jobs.database() as db:
+                        result = jobs.reviews.summary(db, key)
+                        self.assertEqual(result['status'], 'stopped')
+                        self.assertEqual([p['status'] for p in result['pages']], ['changed', 'stopped'])
+                        first, second = jobs.reviews.score_pages(db, key)
+                        self.assertEqual(first['draft'], '**kern\n4d\n*-\n')
+                        self.assertEqual(first['proofreading_note'], 'Corrected pitch')
+                        self.assertIsNone(second['draft'])
                 finally:
                     await jobs.close()
 

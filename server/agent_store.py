@@ -272,6 +272,16 @@ class AgentStore:
         """, ('failed' if error else 'completed', error, json.dumps(artifact) if artifact else None, run, thread))
         if not changed.rowcount:
             return
+        if error and not message:
+            fragments = []
+            for row in db.execute("""
+                SELECT payload FROM agent_events WHERE run=?
+                AND json_extract(payload, '$.type') IN ('text','page-saved') ORDER BY seq
+            """, (run,)):
+                event = json.loads(row['payload'])
+                fragments.append(event['text'] if event['type'] == 'text' else
+                                 f"\n\nPage {event['page']} · Kern saved. {event['message']}\n\n")
+            message = ''.join(fragments).strip()
         if message:
             self.add_message(db, thread, 'assistant', message)
         if error:
