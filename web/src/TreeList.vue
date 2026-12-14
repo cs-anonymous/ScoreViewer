@@ -1,5 +1,5 @@
 <script setup>
-import { ChevronRight, Folder } from '@lucide/vue'
+import { ChevronRight, Folder, FolderOpen, UserRound } from '@lucide/vue'
 
 defineProps({ nodes: { type: Array, required: true }, expanded: { type: Set, required: true } })
 const emit = defineEmits(['toggle'])
@@ -11,7 +11,11 @@ const emit = defineEmits(['toggle'])
       <template v-if="node.children">
         <button type="button" class="tree-row folder-row" :aria-expanded="expanded.has(node.id)" @click="emit('toggle', node.id)">
           <ChevronRight class="branch-arrow" :class="{ expanded: expanded.has(node.id) }" :size="15" />
-          <Folder :size="17" />
+          <span class="folder-symbol">
+            <UserRound v-if="node.composer" :size="16" />
+            <FolderOpen v-else-if="expanded.has(node.id)" :size="18" />
+            <Folder v-else :size="18" />
+          </span>
           <span class="tree-title">{{ node.name }}</span>
           <span class="folder-count">{{ node.count.toLocaleString() }}</span>
         </button>

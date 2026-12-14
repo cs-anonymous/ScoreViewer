@@ -16,6 +16,21 @@ let standardEditorText;
 const reviewMarkers = [];
 const reviewWidgets = [];
 
+// Keep the embedded engraving and editor in sync without reloading the score.
+// frameElement is only available to same-origin frames.
+if ((scoreViewportSourceSync || scoreViewerOmr) && window.frameElement) {
+  const host = window.frameElement.ownerDocument.documentElement;
+  const syncTheme = () => {
+    document.documentElement.dataset.theme = host.dataset.theme === "light" ? "light" : "dark";
+  };
+  syncTheme();
+  const observer = new MutationObserver(syncTheme);
+  observer.observe(host, { attributes: true, attributeFilter: ["data-theme"] });
+  window.addEventListener("pagehide", event => {
+    if (!event.persisted) observer.disconnect();
+  });
+}
+
 function clearScoreReview() {
   if (!reviewMarkers.length && !reviewWidgets.length) return;
   for (const marker of reviewMarkers.splice(0)) EDITOR.session.removeMarker(marker);

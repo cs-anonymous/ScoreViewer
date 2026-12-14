@@ -6,6 +6,11 @@
 
 INSPIRE is a workspace for reading and annotating piano scores, converting sheet music scans, and generating expressive MIDI performances. It serves a Vue score library and the Verovio Humdrum Viewer editor from one FastAPI application. The original VHV editing commands remain available inside the editor at `/vhv/`.
 
+## Deployment targets
+
+- Main INSPIRE workspace at [inspire0.com](https://inspire0.com).
+- Performance study demo at [demo.inspire0.com](https://demo.inspire0.com), served from the sibling `INSPIRE-study` project and its PC50 and ASAP23 performance data.
+
 ## Run locally
 
 ```sh

@@ -1,11 +1,20 @@
 <script setup>
-import { onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Settings2 } from '@lucide/vue'
 
 const props = defineProps({
   title: { type: String, required: true },
   routeKey: String,
 })
+const language = inject('language', computed(() => document.documentElement.lang === 'zh-CN' ? 'zh' : 'en'))
+const chinese = computed(() => language.value === 'zh')
+const titleLabels = {
+  'Reader settings': '读谱设置',
+  'Melody settings': 'Melody 3D 设置',
+  'Library settings': '曲库设置',
+  'OMR settings': '识谱设置',
+}
+const displayTitle = computed(() => chinese.value ? titleLabels[props.title] ?? props.title : props.title)
 const root = ref(null)
 const trigger = ref(null)
 const open = ref(false)
@@ -62,12 +71,12 @@ onBeforeUnmount(close)
 
 <template>
   <div ref="root" class="settings-anchor" :class="{ 'settings-open': open }">
-    <button ref="trigger" type="button" class="icon-button" :title="title" :aria-label="title"
+    <button ref="trigger" type="button" class="icon-button" :title="displayTitle" :aria-label="displayTitle"
       :aria-expanded="open" :aria-controls="panelId" @click="toggle">
       <Settings2 :size="20" />
     </button>
     <section v-if="open" :id="panelId" class="settings-dropdown" :aria-labelledby="headingId">
-      <h2 :id="headingId">{{ title }}</h2>
+      <h2 :id="headingId">{{ displayTitle }}</h2>
       <slot :close="close" />
     </section>
   </div>
@@ -80,8 +89,8 @@ onBeforeUnmount(close)
   position: absolute; right: 0; top: calc(100% + .45rem);
   width: min(23rem, calc(100vw - 2rem)); max-height: calc(100dvh - 5rem);
   overflow: auto; overscroll-behavior: contain; padding: .8rem 1rem .9rem;
-  background: white; border: 1px solid var(--line); border-radius: 12px;
-  box-shadow: 0 10px 34px rgb(27 48 79 / .17);
+  color: var(--text); background: var(--paper); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: var(--shadow);
 }
 .settings-dropdown h2 { margin-bottom: .55rem; font-size: .94rem; font-weight: 690; }
 .settings-dropdown :deep(.setting-row) { min-height: 44px; font-size: .84rem; }

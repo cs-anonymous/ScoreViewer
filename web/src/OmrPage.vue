@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft, ArrowUpRight, Check, ChevronLeft, ChevronRight, CodeXml, Download,
   FileMusic, History, Image, Play, RotateCcw, Save, Square, UploadCloud, ZoomIn,
@@ -19,8 +19,12 @@ const props = defineProps({
   assistantDock: Object, assistantOpen: Boolean, assistantExpanded: Boolean, assistantThread: String, initialPage: Number,
 })
 const emit = defineEmits(['navigate', 'open-score', 'rate', 'assistant-toggle', 'assistant-expand', 'open-agent', 'deleted'])
+const language = inject('language')
+const zh = computed(() => language.value === 'zh')
 
-const statuses = { queued: 'Queued', running: 'Recognizing', ready: 'Recognized', failed: 'Needs attention' }
+const statuses = computed(() => zh.value
+  ? { queued: '排队中', running: '识谱中', ready: '已识谱', failed: '需处理' }
+  : { queued: 'Queued', running: 'Recognizing', ready: 'Recognized', failed: 'Needs attention' })
 const blankPage = '**kern\t**kern\n*clefF4\t*clefG2\n=1\t=1\n1r\t1r\n==\t==\n*-\t*-\n'
 const defaultReviewPrompt = `请逐页对照原谱校订现有的 Humdrum Kern。
 1. 补全原谱中的力度、渐强渐弱、重音、连音线、延音线和高低八度等音乐记号，并对齐到对应的音符、声部和起止位置。
@@ -101,11 +105,14 @@ const pendingProofreadingNote = computed(() => {
   const note = projectNote || agentPreview.value?.message || drafts.value.get(selectedPage.value)?.proofreading_note
   return reviewNotes.value.includes(note) ? '' : note
 })
-const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Awaiting verification', unchanged: 'No changes',
-  applied: 'Review applied', reverted: 'Review reverted', failed: 'Review needs attention', stopped: 'Review stopped' }
+const projectPageLabels = computed(() => zh.value
+  ? { queued: '等待校订', running: '校订中', changed: '等待核验', unchanged: '无修改', applied: '已应用', reverted: '已撤销', failed: '校订失败', stopped: '已停止' }
+  : { queued: 'Waiting for review', running: 'Reviewing', changed: 'Awaiting verification', unchanged: 'No changes',
+    applied: 'Review applied', reverted: 'Review reverted', failed: 'Review needs attention', stopped: 'Review stopped' })
 const dirty = computed(() => text.value !== baseline.value)
-const kernSaveStatus = computed(() => (agentPreview.value?.editorText ?? text.value) !== baseline.value
-  ? 'Unsaved changes' : page.value?.text ? 'Saved' : '')
+const kernUnsaved = computed(() => (agentPreview.value?.editorText ?? text.value) !== baseline.value)
+const kernSaveStatus = computed(() => kernUnsaved.value
+  ? (zh.value ? '未保存' : 'Unsaved changes') : page.value?.text ? (zh.value ? '已保存' : 'Saved') : '')
 const projectDirty = computed(() => drafts.value.size > 0 || dirty.value)
 const reviewable = computed(() => Boolean(page.value && renderable.value && (page.value.text || dirty.value)))
 const canExport = computed(() => Boolean(!pendingAction.value && task.value?.pages.some(item => item.status === 'ready')))
@@ -115,7 +122,9 @@ const validExportRange = computed(() => {
     task.value.pages.slice(start - 1, end).every(item => item.status === 'ready' && !drafts.value.has(item.number))
 })
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-const playbackLabel = computed(() => audio.state.loading ? 'Cancel playback' : audio.state.playing ? 'Stop playback' : 'Play page')
+const playbackLabel = computed(() => zh.value
+  ? audio.state.loading ? '取消播放' : audio.state.playing ? '停止播放' : '播放本页'
+  : audio.state.loading ? 'Cancel playback' : audio.state.playing ? 'Stop playback' : 'Play page')
 const pagePosition = ref(0)
 const scoreDuration = ref(0)
 let timelineVersion = 0
@@ -164,8 +173,9 @@ async function request(url, options) {
   if (response.ok) return response.status === 204 ? null : response.json()
   const data = await response.json().catch(() => null)
   const detail = data?.detail
-  const fallback = response.status === 413 ? 'The upload exceeds the server’s file size limit.' :
-    `The OMR request failed (HTTP ${response.status}).`
+  const fallback = zh.value
+    ? response.status === 413 ? '文件超过服务器允许的大小。' : `识谱请求失败（HTTP ${response.status}）。`
+    : response.status === 413 ? 'The upload exceeds the server’s file size limit.' : `The OMR request failed (HTTP ${response.status}).`
   throw new Error(typeof detail === 'string' ? detail : detail?.[0]?.msg || fallback)
 }
 
@@ -203,7 +213,7 @@ function rememberDraft(note = drafts.value.get(selectedPage.value)?.proofreading
 
 function canLeave() {
   syncSource()
-  return !projectDirty.value || window.confirm('Leave this OMR project and discard unsaved drafts?')
+  return !projectDirty.value || window.confirm(zh.value ? '离开此识谱项目并放弃未保存的草稿？' : 'Leave this OMR project and discard unsaved drafts?')
 }
 
 defineExpose({ canLeave })
@@ -387,7 +397,7 @@ function configureViewer() {
   if (!viewer) return
   viewer.setOptions({
     showSource: true,
-    breaks: 'source', zoom: 42, pagesPerRow: 1, paper: 'light',
+    breaks: 'source', zoom: 42, pagesPerRow: 1,
   })
   viewer.setOmrKernWidth?.(kernWidth.value)
 }
@@ -508,7 +518,7 @@ async function savePage(markReviewed) {
     drafts.value.delete(selectedPage.value)
     rememberDraft()
     if (summary.value) summary.value.reviewed = result.reviewed
-    saved.value = result.reviewed ? 'Review saved' : 'Draft saved'
+    saved.value = zh.value ? result.reviewed ? '校阅已保存' : '草稿已保存' : result.reviewed ? 'Review saved' : 'Draft saved'
     void refresh(true)
   } catch (error) {
     if (page.value === savingPage) pageProblem.value = error.message
@@ -538,7 +548,7 @@ async function saveAllDrafts() {
         reviewed.value = stored.reviewed
       }
     }
-    saved.value = 'Project drafts saved'
+    saved.value = zh.value ? '项目草稿已保存' : 'Project drafts saved'
     void refresh(true)
   } catch (error) {
     if (url === taskUrl.value) projectProblem.value = error.message
@@ -555,7 +565,7 @@ function startCorrection() {
 
 function restoreSavedPage() {
   syncSource()
-  if (!dirty.value || !window.confirm('Discard unsaved changes and restore the last saved content for this page?')) return
+  if (!dirty.value || !window.confirm(zh.value ? '放弃未保存的修改并恢复此页最近一次保存的内容？' : 'Discard unsaved changes and restore the last saved content for this page?')) return
   text.value = baseline.value
   saved.value = ''
   renderCurrent()
@@ -593,7 +603,7 @@ async function decideProjectPage(accepted) {
     task.value = result
     resetPage()
     await getPage()
-    if (accepted) saved.value = 'Review applied'
+    if (accepted) saved.value = zh.value ? '已应用校订' : 'Review applied'
     schedulePoll()
   } catch (error) {
     if (url === taskUrl.value) projectProblem.value = error.message
@@ -622,7 +632,7 @@ async function updateProject(action) {
       if (!dirty.value) {
         resetPage()
         await getPage()
-        if (action === 'apply') saved.value = 'Project edits saved'
+        if (action === 'apply') saved.value = zh.value ? '项目修改已保存' : 'Project edits saved'
       }
     } else if (projectPage.value?.status === 'changed' && !agentPreview.value && !dirty.value) {
       await getPage()
@@ -649,7 +659,7 @@ function decideAgentDraft(accept) {
 async function commitPageSuggestion(review, thread) {
   const savingPage = page.value
   if (!savingPage || agentPreview.value?.id !== review.id || pendingAction.value) {
-    throw new Error('This suggestion is no longer open.')
+    throw new Error(zh.value ? '此建议已关闭。' : 'This suggestion is no longer open.')
   }
   pendingAction.value = 'apply'
   const url = pageUrl.value + '/chat/suggestion'
@@ -663,7 +673,7 @@ async function commitPageSuggestion(review, thread) {
     reviewed.value = result.reviewed
     if (summary.value) summary.value.reviewed = result.reviewed
     renderCurrent()
-    saved.value = 'Suggestion applied and saved to history'
+    saved.value = zh.value ? '已应用建议并保存到历史记录' : 'Suggestion applied and saved to history'
   } finally {
     pendingAction.value = null
   }
@@ -673,7 +683,7 @@ async function commitPageSuggestion(review, thread) {
 async function restoreProjectVersion(version, head) {
   syncSource()
   if (projectDirty.value || agentPreview.value || projectReview.value?.blocks_new_review || running.value || pendingAction.value) {
-    throw new Error('Save your drafts and resolve the open review before restoring.')
+    throw new Error(zh.value ? '恢复前请先保存草稿并完成当前校订。' : 'Save your drafts and resolve the open review before restoring.')
   }
   pendingAction.value = 'restore'
   const url = taskUrl.value
@@ -683,7 +693,7 @@ async function restoreProjectVersion(version, head) {
     task.value = result
     resetPage()
     await getPage()
-    saved.value = 'Version restored and saved to history'
+    saved.value = zh.value ? '版本已恢复并保存到历史记录' : 'Version restored and saved to history'
   } finally {
     pendingAction.value = null
   }
@@ -743,7 +753,7 @@ async function exportScore() {
     if (url !== taskUrl.value) return
     task.value.library_id = result.id
     exportDialog.value.close()
-    exportNotice.value = 'Exported to Library.'
+    exportNotice.value = zh.value ? '已导出到曲库。' : 'Exported to Library.'
     void refresh(true)
   } catch (error) {
     if (url === taskUrl.value) exportProblem.value = error.message
@@ -764,7 +774,7 @@ watch(editor, iframe => {
     checkViewer()
     if (!previewReady.value) {
       previewErrorTimer = setTimeout(() => {
-        renderError.value = 'The score editor did not start. Reload this page to try again.'
+        renderError.value = zh.value ? '乐谱编辑器未能启动，请刷新页面重试。' : 'The score editor did not start. Reload this page to try again.'
       }, 15000)
     }
   }
@@ -785,29 +795,29 @@ onBeforeUnmount(() => {
   <main v-if="!taskId" class="content-page omr-home">
     <div class="page-heading">
       <div>
-        <h1>Optical music recognition</h1>
-        <p>Convert sheet music to editable Humdrum with Transcoda.</p>
+        <h1>{{ zh ? '乐谱识别' : 'Optical music recognition' }}</h1>
+        <p>{{ zh ? '使用 Transcoda 将乐谱转换为可编辑的 Humdrum。' : 'Convert sheet music to editable Humdrum with Transcoda.' }}</p>
       </div>
     </div>
 
     <div class="omr-home-grid">
-      <section class="omr-upload" :class="{ dragging }" aria-label="Upload sheet music" @dragenter.prevent="dragEnter" @dragleave.prevent="dragLeave" @dragover.prevent @drop.prevent="dropFile">
+      <section class="omr-upload" :class="{ dragging }" :aria-label="zh ? '上传乐谱' : 'Upload sheet music'" @dragenter.prevent="dragEnter" @dragleave.prevent="dragLeave" @dragover.prevent @drop.prevent="dropFile">
         <div class="omr-upload-icon"><UploadCloud :size="24" :stroke-width="1.6" /></div>
-        <h2>New conversion</h2>
-        <p>Drop a score PDF or a PNG, JPG, or WebP image here.</p>
+        <h2>{{ zh ? '新建识谱任务' : 'New conversion' }}</h2>
+        <p>{{ zh ? '拖入乐谱 PDF 或 PNG、JPG、WebP 图片。' : 'Drop a score PDF or a PNG, JPG, or WebP image here.' }}</p>
         <input ref="picker" type="file" :accept="knownTypes" hidden @change="selectFile" />
         <button class="primary" :disabled="uploading" type="button" @click="picker.click()">
           <UploadCloud v-if="!uploading" :size="17" /><span v-else class="spinner"></span>
-          {{ uploading ? 'Uploading…' : 'Choose file' }}
+          {{ uploading ? (zh ? '正在上传…' : 'Uploading…') : (zh ? '选择文件' : 'Choose file') }}
         </button>
         <p v-if="routeProblem && !loading" class="omr-problem" role="alert">{{ routeProblem }}</p>
       </section>
 
       <section class="omr-history" aria-labelledby="omr-history-heading">
-        <header><h2 id="omr-history-heading">Conversions</h2></header>
-        <p v-if="loading" class="omr-empty">Loading conversions…</p>
-        <p v-else-if="!tasks.length" class="omr-empty">Uploaded scores will appear here.</p>
-        <p v-else-if="!visibleTasks.length" class="omr-empty">No conversions match your history filter.</p>
+        <header><h2 id="omr-history-heading">{{ zh ? '识谱记录' : 'Conversions' }}</h2></header>
+        <p v-if="loading" class="omr-empty">{{ zh ? '正在加载识谱记录…' : 'Loading conversions…' }}</p>
+        <p v-else-if="!tasks.length" class="omr-empty">{{ zh ? '上传的乐谱会显示在这里。' : 'Uploaded scores will appear here.' }}</p>
+        <p v-else-if="!visibleTasks.length" class="omr-empty">{{ zh ? '没有符合筛选条件的记录。' : 'No conversions match your history filter.' }}</p>
         <ul v-else>
           <li v-for="item in visibleTasks" :key="item.id">
             <a :href="'/omr/' + item.id" class="omr-task-link" @click.exact.prevent="emit('navigate', '/omr/' + item.id)">
@@ -815,9 +825,9 @@ onBeforeUnmount(() => {
               <span class="omr-task-name">
                 <strong>{{ projectTitle(item) }}</strong>
                 <small><template v-if="item.score_composer || item.composer">{{ item.score_composer || item.composer }} · </template>{{ item.filename }}</small>
-                <small>{{ timeLabel(item.created_at) }}<template v-if="item.total_pages"> · <template v-if="item.status === 'running'">{{ item.completed_pages }} / </template>{{ item.total_pages }} {{ item.total_pages === 1 ? 'page' : 'pages' }}</template></small>
+                <small>{{ timeLabel(item.created_at) }}<template v-if="item.total_pages"> · <template v-if="item.status === 'running'">{{ item.completed_pages }} / </template>{{ item.total_pages }} {{ zh ? '页' : item.total_pages === 1 ? 'page' : 'pages' }}</template></small>
               </span>
-              <span class="omr-status" :data-status="item.status">{{ item.library_id ? 'In Library' : statuses[item.status] }}</span>
+              <span class="omr-status" :data-status="item.status">{{ item.library_id ? (zh ? '已入曲库' : 'In Library') : statuses[item.status] }}</span>
               <ChevronRight :size="16" class="omr-task-chevron" />
             </a>
           </li>
@@ -827,8 +837,8 @@ onBeforeUnmount(() => {
   </main>
 
   <main v-else class="omr-review">
-    <a href="/omr" class="omr-back" @click.exact.prevent="emit('navigate', '/omr')"><ArrowLeft :size="15" /> Conversions</a>
-    <p v-if="!task && loading" class="omr-empty">Loading conversion…</p>
+    <a href="/omr" class="omr-back" @click.exact.prevent="emit('navigate', '/omr')"><ArrowLeft :size="15" />{{ zh ? '识谱记录' : 'Conversions' }}</a>
+    <p v-if="!task && loading" class="omr-empty">{{ zh ? '正在加载识谱任务…' : 'Loading conversion…' }}</p>
     <p v-if="routeProblem" class="omr-problem" role="alert">{{ routeProblem }}</p>
 
     <template v-if="task">
@@ -839,66 +849,66 @@ onBeforeUnmount(() => {
             <span v-if="task.score_composer || task.composer">{{ task.score_composer || task.composer }}</span>
             <span>{{ task.filename }}</span>
             <span class="omr-status" :data-status="task.status">{{ statuses[task.status] }}</span>
-            <span v-if="task.total_pages">{{ task.completed_pages }} / {{ task.total_pages }} pages processed</span>
-            <span v-if="reviewedCount">{{ reviewedCount }} reviewed</span>
+            <span v-if="task.total_pages">{{ task.completed_pages }} / {{ task.total_pages }} {{ zh ? '页已处理' : 'pages processed' }}</span>
+            <span v-if="reviewedCount">{{ reviewedCount }} {{ zh ? '页已校阅' : 'reviewed' }}</span>
           </div>
         </div>
         <div class="omr-tools">
-          <button type="button" class="secondary" @click="versionHistory?.open()"><History :size="16" /> History</button>
-          <a class="secondary omr-download" :href="taskUrl + '/source'" download><Download :size="16" /> Original file</a>
+          <button type="button" class="secondary" @click="versionHistory?.open()"><History :size="16" />{{ zh ? '版本历史' : 'History' }}</button>
+          <a class="secondary omr-download" :href="taskUrl + '/source'" download><Download :size="16" />{{ zh ? '原始文件' : 'Original file' }}</a>
           <button v-if="task.assistant_available && !projectReview?.blocks_new_review" type="button" class="secondary"
-            :disabled="Boolean(pendingAction) || !task.ready_pages" @click="assistant?.openReview()">Review pages</button>
+            :disabled="Boolean(pendingAction) || !task.ready_pages" @click="assistant?.openReview()">{{ zh ? '校订页面' : 'Review pages' }}</button>
           <button v-if="projectDirty" type="button" class="primary" :disabled="Boolean(pendingAction)"
-            @click="saveAllDrafts">Save all drafts</button>
+            @click="saveAllDrafts">{{ zh ? '保存全部草稿' : 'Save all drafts' }}</button>
           <button v-if="task.status === 'failed'" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="retry">
-            <RotateCcw :size="16" /> Retry recognition
+            <RotateCcw :size="16" />{{ zh ? '重新识谱' : 'Retry recognition' }}
           </button>
           <button v-if="task.library_id" type="button" class="secondary" @click="emit('open-score', task.library_id)">
-            Open in Reader <ArrowUpRight :size="16" />
+            {{ zh ? '在 Reader 中打开' : 'Open in Reader' }} <ArrowUpRight :size="16" />
           </button>
-          <button type="button" class="primary" :disabled="!canExport" :title="dirty ? 'Save corrections before exporting' : undefined" @click="openExport">
-            {{ task.library_id ? 'Export another copy' : 'Export to Library' }} <ArrowUpRight :size="16" />
+          <button type="button" class="primary" :disabled="!canExport" :title="dirty ? (zh ? '导出前请先保存修改' : 'Save corrections before exporting') : undefined" @click="openExport">
+            {{ zh ? (task.library_id ? '再次导出' : '导出到曲库') : task.library_id ? 'Export another copy' : 'Export to Library' }} <ArrowUpRight :size="16" />
           </button>
         </div>
       </header>
 
-      <progress v-if="running && task.total_pages" class="omr-progress" :value="task.completed_pages" :max="task.total_pages" aria-label="Recognition progress"></progress>
+      <progress v-if="running && task.total_pages" class="omr-progress" :value="task.completed_pages" :max="task.total_pages" :aria-label="zh ? '识谱进度' : 'Recognition progress'"></progress>
       <p v-if="task.error" class="omr-problem" role="alert">{{ task.error }}</p>
       <p v-if="projectProblem" class="omr-problem" role="alert">{{ projectProblem }}</p>
       <p v-if="exportNotice" class="omr-review-note" role="status">{{ exportNotice }}</p>
-      <section v-if="projectReview" class="omr-project-review" aria-label="Project review">
+      <section v-if="projectReview" class="omr-project-review" :aria-label="zh ? '全曲校订' : 'Project review'">
         <div>
-          <strong>Project review</strong>
-          <PageProgress :pages="projectReview.pages" operation="Review progress" running-label="Reviewing" />
-          <p v-if="projectFailure" class="omr-problem" role="alert">Page {{ projectFailure.number }} · {{ projectFailure.message }}</p>
+          <strong>{{ zh ? '全曲校订' : 'Project review' }}</strong>
+          <PageProgress :pages="projectReview.pages" :operation="zh ? '校订进度' : 'Review progress'" :running-label="zh ? '校订中' : 'Reviewing'" />
+          <p v-if="projectFailure" class="omr-problem" role="alert">{{ zh ? '第 ' : 'Page ' }}{{ projectFailure.number }} · {{ projectFailure.message }}</p>
         </div>
         <div class="omr-tools">
-          <button v-if="projectPaused" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('retry')">Resume review</button>
-          <button v-if="projectActive" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('stop')">Stop review</button>
-          <button v-else type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('discard')">{{ legacyReview && projectChanges ? 'Discard review' : 'Dismiss progress' }}</button>
+          <button v-if="projectPaused" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('retry')">{{ zh ? '继续校订' : 'Resume review' }}</button>
+          <button v-if="projectActive" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('stop')">{{ zh ? '停止校订' : 'Stop review' }}</button>
+          <button v-else type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('discard')">{{ zh ? legacyReview && projectChanges ? '放弃校订' : '清除进度' : legacyReview && projectChanges ? 'Discard review' : 'Dismiss progress' }}</button>
           <button v-if="legacyReview && projectChanges" type="button" class="primary" :disabled="!canApplyReview" @click="updateProject('apply')">
-            {{ projectPaused ? 'Apply completed pages and end review' : 'Apply to project' }}
+            {{ zh ? (projectPaused ? '应用已完成页面并结束校订' : '应用到项目') : projectPaused ? 'Apply completed pages and end review' : 'Apply to project' }}
           </button>
         </div>
       </section>
-      <p v-if="!task.total_pages" class="omr-empty">{{ task.status === 'failed' ? 'The original pages could not be opened.' : 'Preparing the original pages…' }}</p>
+      <p v-if="!task.total_pages" class="omr-empty">{{ zh ? (task.status === 'failed' ? '无法打开原始页面。' : '正在准备原始页面…') : (task.status === 'failed' ? 'The original pages could not be opened.' : 'Preparing the original pages…') }}</p>
 
       <template v-if="task.total_pages">
-        <nav class="omr-pages" aria-label="Original pages">
-          <button type="button" class="icon-button" title="Previous page" aria-label="Previous page" :disabled="selectedPage === 1 || Boolean(pendingAction)" @click="selectPage(selectedPage - 1)"><ChevronLeft :size="18" /></button>
+        <nav class="omr-pages" :aria-label="zh ? '原始乐谱页码' : 'Original pages'">
+          <button type="button" class="icon-button" :title="zh ? '上一页' : 'Previous page'" :aria-label="zh ? '上一页' : 'Previous page'" :disabled="selectedPage === 1 || Boolean(pendingAction)" @click="selectPage(selectedPage - 1)"><ChevronLeft :size="18" /></button>
           <div class="omr-page-list">
             <button v-for="item in task.pages" :key="item.number" type="button" class="omr-page" :data-page-color="pageColor(item)"
-              :aria-label="'Page ' + item.number + ', ' + (pageColor(item) === 'changed' ? 'Changes available' : (projectPageLabels[projectPages.get(item.number)?.status] || (item.reviewed ? 'reviewed' : statuses[item.status]) || item.status))"
+              :aria-label="(zh ? '第 ' : 'Page ') + item.number + (zh ? ' 页，' : ', ') + (pageColor(item) === 'changed' ? (zh ? '有修改' : 'Changes available') : (projectPageLabels[projectPages.get(item.number)?.status] || (item.reviewed ? (zh ? '已校阅' : 'reviewed') : statuses[item.status]) || item.status))"
               :aria-current="item.number === selectedPage ? 'page' : undefined" :disabled="Boolean(pendingAction)" @click="selectPage(item.number)">
               {{ item.number }}<i aria-hidden="true"></i>
             </button>
           </div>
-          <button type="button" class="icon-button" title="Next page" aria-label="Next page" :disabled="selectedPage === task.total_pages || Boolean(pendingAction)" @click="selectPage(selectedPage + 1)"><ChevronRight :size="18" /></button>
+          <button type="button" class="icon-button" :title="zh ? '下一页' : 'Next page'" :aria-label="zh ? '下一页' : 'Next page'" :disabled="selectedPage === task.total_pages || Boolean(pendingAction)" @click="selectPage(selectedPage + 1)"><ChevronRight :size="18" /></button>
         </nav>
 
         <section v-if="reviewNotes.length || savedProofreadingNote || pendingProofreadingNote"
-          class="omr-review-note omr-page-note" aria-label="Page proofreading notes">
-          <strong>第 {{ selectedPage }} 页 · 校订说明</strong>
+          class="omr-review-note omr-page-note" :aria-label="zh ? '页面校订说明' : 'Page proofreading notes'">
+          <strong>{{ zh ? '第 ' + selectedPage + ' 页 · 校订说明' : 'Page ' + selectedPage + ' · Proofreading notes' }}</strong>
           <ol v-if="reviewNotes.length">
             <li v-for="(note, index) in reviewNotes" :key="index">{{ note }}</li>
           </ol>
@@ -909,37 +919,39 @@ onBeforeUnmount(() => {
         <div class="omr-comparison">
           <section class="omr-pane" aria-labelledby="omr-original-heading">
             <header class="omr-pane-heading">
-              <h2 id="omr-original-heading"><Image :size="16" /> Original · page {{ selectedPage }}</h2>
-              <button type="button" class="icon-button" :aria-pressed="originalExpanded" aria-label="View original at full size" title="View original at full size" @click="originalExpanded = !originalExpanded">
-                <ZoomIn :size="18" />
-              </button>
+              <h2 id="omr-original-heading"><Image :size="16" />{{ zh ? '原始扫描 · 第 ' : 'Original · page ' }}{{ selectedPage }}{{ zh ? ' 页' : '' }}</h2>
+              <div class="omr-original-tools">
+                <button type="button" class="icon-button" :aria-pressed="originalExpanded" :aria-label="zh ? '原始页面放大显示' : 'View original at full size'" :title="zh ? '原始页面放大显示' : 'View original at full size'" @click="originalExpanded = !originalExpanded">
+                  <ZoomIn :size="18" />
+                </button>
+              </div>
             </header>
             <div class="omr-pane-body omr-original" :class="{ expanded: originalExpanded }">
-              <img v-if="!sourceImageError" :key="pageUrl" :src="pageUrl + '/image'" :alt="'Original sheet music, page ' + selectedPage" @error="sourceImageError = true" />
-              <p v-else class="omr-empty">The original page preview could not be loaded.</p>
+              <img v-if="!sourceImageError" :key="pageUrl" :src="pageUrl + '/image'" :alt="(zh ? '原始乐谱扫描，第 ' : 'Original sheet music, page ') + selectedPage" @error="sourceImageError = true" />
+              <p v-else class="omr-empty">{{ zh ? '无法加载原始乐谱预览。' : 'The original page preview could not be loaded.' }}</p>
             </div>
           </section>
 
           <section class="omr-pane omr-output-pane" :style="{ '--omr-kern-width': kernWidth + '%' }"
-            aria-label="Rendered score">
+            :aria-label="zh ? '识谱结果' : 'Rendered score'">
             <header class="omr-pane-heading omr-render-heading">
-              <div v-if="page" class="omr-page-actions" aria-label="Page editing actions">
-                <button type="button" class="icon-button" aria-label="Restore saved page" title="Restore saved page"
+              <div v-if="page" class="omr-page-actions" :aria-label="zh ? '页面编辑操作' : 'Page editing actions'">
+                <button type="button" class="icon-button" :aria-label="zh ? '恢复已保存页面' : 'Restore saved page'" :title="zh ? '恢复已保存页面' : 'Restore saved page'"
                   :disabled="!dirty || Boolean(pendingAction || agentPreview) || !previewReady" @click="restoreSavedPage"><RotateCcw :size="16" /></button>
-                <button type="button" class="icon-button" aria-label="Save draft" title="Save draft"
+                <button type="button" class="icon-button" :aria-label="zh ? '保存草稿' : 'Save draft'" :title="zh ? '保存草稿' : 'Save draft'"
                   :disabled="(!dirty && !reviewable) || Boolean(pendingAction || agentPreview)" @click="savePage(false)"><Save :size="16" /></button>
-                <button type="button" class="icon-button" aria-label="Mark reviewed" title="Mark reviewed" :aria-pressed="reviewed"
+                <button type="button" class="icon-button" :aria-label="zh ? '标记已校阅' : 'Mark reviewed'" :title="zh ? '标记已校阅' : 'Mark reviewed'" :aria-pressed="reviewed"
                   :disabled="!reviewable || (reviewed && !dirty) || Boolean(pendingAction || agentPreview)" @click="savePage(true)"><Check :size="17" /></button>
               </div>
               <div class="omr-render-actions">
                 <template v-if="agentPreview?.project">
-                  <button type="button" class="primary" :disabled="Boolean(pendingAction)" @click="decideProjectPage(true)">Apply</button>
-                  <button type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="decideProjectPage(false)">Revert</button>
+                  <button type="button" class="primary" :disabled="Boolean(pendingAction)" @click="decideProjectPage(true)">{{ zh ? '应用' : 'Apply' }}</button>
+                  <button type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="decideProjectPage(false)">{{ zh ? '撤销' : 'Revert' }}</button>
                 </template>
-                <button type="button" class="icon-button" :title="kernSaveStatus ? 'Kern editor · ' + kernSaveStatus : 'Kern editor'"
-                  aria-label="Kern editor" :aria-description="kernSaveStatus || undefined" :aria-pressed="Boolean(kernWidth)"
+                <button type="button" class="icon-button" :title="kernSaveStatus ? (zh ? 'Kern 编辑器 · ' : 'Kern editor · ') + kernSaveStatus : (zh ? 'Kern 编辑器' : 'Kern editor')"
+                  :aria-label="zh ? 'Kern 编辑器' : 'Kern editor'" :aria-description="kernSaveStatus || undefined" :aria-pressed="Boolean(kernWidth)"
                   @click="kernWidth = kernWidth ? 0 : defaultKernWidth"><CodeXml :size="16" />
-                  <span v-if="kernSaveStatus" class="editor-save-dot" :data-save-status="kernSaveStatus" aria-hidden="true"></span>
+                  <span v-if="kernSaveStatus" class="editor-save-dot" :data-save-status="kernUnsaved ? 'Unsaved changes' : 'Saved'" aria-hidden="true"></span>
                 </button>
                 <button type="button" class="icon-button" :disabled="!renderable" :title="playbackLabel" :aria-label="playbackLabel" @click="togglePagePlayback">
                   <Square v-if="audio.state.loading || audio.state.playing" :size="15" />
@@ -950,27 +962,27 @@ onBeforeUnmount(() => {
             </header>
             <div v-if="pageProblem || dirty || saved" class="omr-save-message" aria-live="polite">
               <p v-if="pageProblem" class="omr-problem">{{ pageProblem }}</p>
-              <span v-else>{{ dirty ? 'Unsaved changes' : saved }}</span>
+              <span v-else>{{ dirty ? (zh ? '有未保存的修改' : 'Unsaved changes') : saved }}</span>
             </div>
             <PlaybackTimeline v-if="page" inline :position="pagePosition" :duration="pageDuration" :rate="rate" @seek="seekPage" />
             <p v-if="summary?.error" class="omr-pane-notice">{{ summary.error }}</p>
-            <p v-if="page?.generated?.startsWith('!! Transcoda stopped before completing this page.')" class="omr-pane-notice">
-              Recognition stopped before the end of this page. Check it against the original.
+              <p v-if="page?.generated?.startsWith('!! Transcoda stopped before completing this page.')" class="omr-pane-notice">
+              {{ zh ? '识谱未完成此页，请对照原稿检查。' : 'Recognition stopped before the end of this page. Check it against the original.' }}
             </p>
             <p v-if="renderError" class="omr-pane-notice" role="alert">{{ renderError }}</p>
             <KernRhythmIssues :issues="rhythmIssues" @locate="locateRhythmIssue" />
-            <p v-if="audio.state.loading" class="omr-pane-notice" role="status">Preparing page audio…</p>
+            <p v-if="audio.state.loading" class="omr-pane-notice" role="status">{{ zh ? '正在准备本页音频…' : 'Preparing page audio…' }}</p>
             <p v-if="audio.state.error" class="omr-pane-notice" role="alert">{{ audio.state.error }}</p>
             <div ref="resultPane" class="omr-pane-body omr-result">
-              <iframe v-if="page" v-show="page.text || text" ref="editor" src="/vhv/?scoreviewer=1&workspace=omr" title="Recognition score and kern editor" @load="checkViewer" />
+              <iframe v-if="page" v-show="page.text || text" ref="editor" src="/vhv/?scoreviewer=1&workspace=omr" :title="zh ? '识谱乐谱和 Kern 编辑器' : 'Recognition score and kern editor'" @load="checkViewer" />
               <div v-if="page && (page.text || text)" class="omr-kern-divider" :class="{ collapsed: !kernWidth }"
-                role="separator" tabindex="0" aria-label="Resize Kern editor" aria-orientation="vertical"
+                role="separator" tabindex="0" :aria-label="zh ? '调整 Kern 编辑器宽度' : 'Resize Kern editor'" aria-orientation="vertical"
                 :aria-valuemin="0" :aria-valuemax="70" :aria-valuenow="Math.round(kernWidth)"
                 @pointerdown="startKernResize" @pointermove="moveKernResize" @keydown="resizeKernWithKeyboard" />
               <div v-if="!page || (!page.text && !text)" class="omr-result-empty">
-                <p>{{ loadingPage ? 'Loading result…' : summary?.status === 'failed' ? 'Recognition did not produce a result.' : 'Waiting for recognition…' }}</p>
-                <button v-if="page && !text" type="button" class="text-button" @click="startCorrection">Start a manual correction</button>
-                <button v-if="pageProblem" type="button" class="text-button" @click="getPage">Reload page result</button>
+                <p>{{ zh ? (loadingPage ? '正在加载识谱结果…' : summary?.status === 'failed' ? '未能生成识谱结果。' : '等待识谱完成…') : loadingPage ? 'Loading result…' : summary?.status === 'failed' ? 'Recognition did not produce a result.' : 'Waiting for recognition…' }}</p>
+                <button v-if="page && !text" type="button" class="text-button" @click="startCorrection">{{ zh ? '开始手动校订' : 'Start a manual correction' }}</button>
+                <button v-if="pageProblem" type="button" class="text-button" @click="getPage">{{ zh ? '重新加载本页结果' : 'Reload page result' }}</button>
               </div>
             </div>
           </section>
@@ -991,17 +1003,17 @@ onBeforeUnmount(() => {
 
       <dialog ref="exportDialog" aria-labelledby="omr-export-heading">
         <form @submit.prevent="exportScore">
-          <h2 id="omr-export-heading">{{ task.library_id ? 'Export another copy' : 'Export to Library' }}</h2>
-          <label>From page <input v-model.number="exportRange.start_page" type="number" min="1" :max="task.total_pages" required /></label>
-          <label>Through page <input v-model.number="exportRange.end_page" type="number" min="1" :max="task.total_pages" required /></label>
-          <p v-if="!validExportRange" class="omr-problem">Choose a range of recognized pages and save any drafts in that range.</p>
-          <label>Title <input v-model.trim="metadata.title" required maxlength="250" autofocus /></label>
-          <label>Composer <input v-model.trim="metadata.composer" maxlength="250" /></label>
-          <label>Style <input v-model.trim="metadata.style" maxlength="250" /></label>
+          <h2 id="omr-export-heading">{{ zh ? (task.library_id ? '再次导出乐谱' : '导出到曲库') : task.library_id ? 'Export another copy' : 'Export to Library' }}</h2>
+          <label>{{ zh ? '起始页' : 'From page' }} <input v-model.number="exportRange.start_page" type="number" min="1" :max="task.total_pages" required /></label>
+          <label>{{ zh ? '结束页' : 'Through page' }} <input v-model.number="exportRange.end_page" type="number" min="1" :max="task.total_pages" required /></label>
+          <p v-if="!validExportRange" class="omr-problem">{{ zh ? '请选择已识谱的页面，并先保存所选范围内的草稿。' : 'Choose a range of recognized pages and save any drafts in that range.' }}</p>
+          <label>{{ zh ? '曲名' : 'Title' }} <input v-model.trim="metadata.title" required maxlength="250" autofocus /></label>
+          <label>{{ zh ? '作曲家' : 'Composer' }} <input v-model.trim="metadata.composer" maxlength="250" /></label>
+          <label>{{ zh ? '风格' : 'Style' }} <input v-model.trim="metadata.style" maxlength="250" /></label>
           <p v-if="exportProblem" role="alert">{{ exportProblem }}</p>
           <div class="dialog-actions">
-            <button type="button" class="secondary" @click="exportDialog.close()">Cancel</button>
-            <button type="submit" class="primary" :disabled="Boolean(pendingAction) || !validExportRange">Export score</button>
+            <button type="button" class="secondary" @click="exportDialog.close()">{{ zh ? '取消' : 'Cancel' }}</button>
+            <button type="submit" class="primary" :disabled="Boolean(pendingAction) || !validExportRange">{{ zh ? '导出乐谱' : 'Export score' }}</button>
           </div>
         </form>
       </dialog>
@@ -1015,25 +1027,28 @@ onBeforeUnmount(() => {
   display: grid; grid-template-columns: minmax(230px, 1fr) minmax(0, 2fr); align-items: start; gap: 1.1rem;
 }
 .omr-upload, .omr-history, .omr-comparison {
-  background: white; border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+  background: var(--paper); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
 }
 .omr-upload {
-  padding: clamp(1.1rem, 3vw, 2rem); text-align: center; border: 1.5px dashed #bacbe4;
-  transition: background .18s, border-color .18s;
+  padding: clamp(1.1rem, 3vw, 2rem); text-align: center; border: 1.5px dashed var(--line);
+  border-radius: 16px; background: radial-gradient(ellipse at 50% 0, var(--pale), transparent 68%);
+  transition: background .2s, border-color .2s, transform .2s;
 }
+.omr-upload:hover { transform: translateY(-2px); border-color: var(--brand); }
 .omr-upload.dragging { background: var(--pale); border-color: var(--accent); }
 .omr-upload-icon, .omr-file-icon {
   display: grid; place-items: center; background: var(--pale); color: var(--brand); flex: 0 0 auto;
 }
-.omr-upload-icon { width: 48px; height: 48px; border-radius: 13px; margin: 0 auto .8rem; }
+.omr-upload-icon { width: 48px; height: 48px; border-radius: 15px; margin: 0 auto .8rem; animation: upload-float 3.2s ease-in-out infinite; }
+@keyframes upload-float { 50% { transform: translateY(-4px); } }
 .omr-upload h2, .omr-history h2 { font-size: 1rem; font-weight: 690; }
 .omr-upload p { color: var(--muted); margin: .38rem 0 .9rem; font-size: .85rem; line-height: 1.45; }
 .omr-upload .primary { min-width: 8rem; }
 .omr-history header { padding: 1rem 1.05rem; border-bottom: 1px solid var(--line); }
 .omr-history ul { list-style: none; padding: 0; margin: 0; }
-.omr-history li + li { border-top: 1px solid #eef1f6; }
+.omr-history li + li { border-top: 1px solid var(--line); }
 .omr-task-link { display: flex; align-items: center; gap: .7rem; padding: .65rem .9rem; }
-.omr-task-link:hover { background: #f7faff; }
+.omr-task-link:hover { background: var(--surface); }
 .omr-file-icon { width: 38px; height: 38px; border-radius: 9px; }
 .omr-task-name { display: grid; gap: .18rem; flex: 1; min-width: 0; }
 .omr-task-name strong { font-size: .88rem; font-weight: 660; overflow-wrap: anywhere; }
@@ -1042,16 +1057,17 @@ onBeforeUnmount(() => {
 .omr-task-chevron { flex: 0 0 auto; }
 .omr-status {
   display: inline-flex; align-items: center; border-radius: 20px; padding: .27rem .52rem;
-  background: #eef2f7; color: #44576f; font-size: .72rem; font-weight: 650; line-height: 1.1; white-space: nowrap;
+  background: var(--surface); color: var(--muted); font-size: .72rem; font-weight: 650; line-height: 1.1; white-space: nowrap;
 }
-.omr-status[data-status="running"] { background: #e5efff; color: #124ab3; }
-.omr-status[data-status="ready"] { background: #e4f5ec; color: #25624b; }
-.omr-status[data-status="failed"] { background: #fff0dc; color: #824713; }
+.omr-status[data-status="running"] { background: var(--pale); color: var(--brand); }
+.omr-status[data-status="ready"] { background: color-mix(in srgb, var(--success) 15%, var(--paper)); color: var(--success); }
+.omr-status[data-status="failed"] { background: color-mix(in srgb, var(--warning) 15%, var(--paper)); color: var(--warning); }
 .omr-empty { padding: 1rem; color: var(--muted); font-size: .87rem; }
-.omr-problem, .omr-upload .omr-problem { color: #883a2e; font-size: .83rem; overflow-wrap: anywhere; }
+.omr-problem, .omr-upload .omr-problem { color: var(--danger); font-size: .83rem; overflow-wrap: anywhere; }
 
 .omr-review {
   width: 100%; max-width: 1700px; margin: 0 auto; padding: .85rem clamp(.72rem, 2vw, 1.8rem) 1.6rem;
+  color: var(--text);
 }
 .omr-back { display: inline-flex; align-items: center; gap: .32rem; font-size: .82rem; color: var(--brand); font-weight: 630; margin-bottom: .66rem; }
 .omr-review-heading { display: flex; justify-content: space-between; align-items: center; gap: .9rem; margin-bottom: .75rem; }
@@ -1070,7 +1086,7 @@ onBeforeUnmount(() => {
 .omr-page-note p { margin: .25rem 0 0; }
 .omr-page-note :is(li, p) { white-space: pre-wrap; }
 .omr-pages {
-  display: flex; align-items: center; justify-content: space-between; gap: .52rem; background: white;
+  display: flex; align-items: center; justify-content: space-between; gap: .52rem; background: var(--paper);
   border: 1px solid var(--line); border-radius: 10px; margin: .65rem 0 .7rem; padding: .17rem .22rem;
 }
 .omr-pages > .icon-button { align-self: stretch; }
@@ -1078,13 +1094,13 @@ onBeforeUnmount(() => {
 .omr-page {
   display: inline-flex; flex: 0 0 auto; gap: .28rem; align-items: center; justify-content: center; min-width: 38px;
   min-height: 29px; padding: .2rem .36rem; border: 1px solid transparent; border-radius: 6px;
-  background: #f4f6fa; color: #34445b; font-size: .8rem; font-variant-numeric: tabular-nums;
+  background: var(--surface); color: var(--text); font-size: .8rem; font-variant-numeric: tabular-nums;
 }
-.omr-page[aria-current] { background: var(--pale); color: var(--brand); border-color: #abc4ef; font-weight: 680; }
-.omr-page i { width: 7px; height: 7px; border-radius: 50%; background: #c43e45; }
-.omr-page[data-page-color="ready"] i { background: #2873d3; }
-.omr-page[data-page-color="changed"] i { background: #e3a800; }
-.omr-page[data-page-color="reviewed"] i { background: #28855c; }
+.omr-page[aria-current] { background: var(--pale); color: var(--brand); border-color: var(--brand); font-weight: 680; }
+.omr-page i { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
+.omr-page[data-page-color="ready"] i { background: var(--accent); }
+.omr-page[data-page-color="changed"] i { background: var(--warning); }
+.omr-page[data-page-color="reviewed"] i { background: var(--success); }
 
 .omr-comparison { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
 .omr-output-pane { border-left: 1px solid var(--line); }
@@ -1096,9 +1112,10 @@ onBeforeUnmount(() => {
 .omr-pane-heading h2 { font-size: .85rem; font-weight: 670; display: flex; align-items: center; gap: .36rem; }
 .omr-pane-heading h2 svg { color: var(--muted); }
 .omr-pane-heading .icon-button { min-height: 32px; min-width: 32px; }
+.omr-original-tools { display: flex; align-items: center; gap: .15rem; }
 .omr-pane-body { flex: 1 1 auto; position: relative; height: max(430px, calc(100dvh - 295px)); }
-.omr-original { overflow: auto; background: #f0f3f7; }
-.omr-original img { display: block; min-width: 0; width: 100%; height: auto; margin: 0 auto; }
+.omr-original { overflow: auto; background: var(--bg); }
+.omr-original img { display: block; width: 100%; height: auto; margin: 0 auto; }
 .omr-original.expanded img { width: auto; }
 .omr-render-heading { flex-wrap: wrap; gap: .2rem; }
 .omr-page-actions, .omr-render-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .16rem; }
@@ -1110,8 +1127,8 @@ onBeforeUnmount(() => {
 .omr-kern-divider.collapsed { transform: none; }
 .omr-kern-divider:hover, .omr-kern-divider:focus-visible, .omr-kern-divider:active { background: #2873d34a; }
 .omr-result iframe { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; }
-.omr-result-empty { position: absolute; inset: 0; display: grid; place-content: center; gap: .4rem; text-align: center; color: var(--muted); font-size: .85rem; background: #fbfcfe; }
-.omr-pane-notice { background: #fff4e3; color: #784921; padding: .42rem .62rem; font-size: .78rem; overflow-wrap: anywhere; }
+.omr-result-empty { position: absolute; inset: 0; display: grid; place-content: center; gap: .4rem; text-align: center; color: var(--muted); font-size: .85rem; background: var(--bg); }
+.omr-pane-notice { background: color-mix(in srgb, var(--warning) 12%, var(--paper)); color: var(--warning); padding: .42rem .62rem; font-size: .78rem; overflow-wrap: anywhere; }
 .omr-save-message { color: var(--muted); font-size: .77rem; padding: .3rem .62rem; border-bottom: 1px solid var(--line); }
 @media (max-width: 860px) {
   .omr-review-heading { align-items: flex-start; flex-direction: column; }

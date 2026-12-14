@@ -227,6 +227,113 @@ body.scoreviewer-embedded,
 	background: #eeece7;
 }
 
+:root[data-theme="dark"] {
+	color-scheme: dark;
+	--score-background: #111727;
+	--score-rule: #3b4763;
+	background: var(--score-background);
+}
+
+[data-theme="dark"] body,
+[data-theme="dark"] .scoreviewer-embedded #output,
+[data-theme="dark"] .scoreviewer-embedded #output-container,
+[data-theme="dark"] .scoreviewer-embedded #splitter {
+	background: var(--score-background);
+	border-color: var(--score-rule);
+}
+
+[data-theme="dark"] .scoreviewer-embedded #output[data-reading-mode="scroll"] .scoreviewer-row + .scoreviewer-row {
+	border-color: var(--score-rule);
+}
+
+/* Verovio ties strokes to currentColor but leaves glyphs, text and beams
+   with the SVG default fill. Inherit both from the engraving's ink. */
+[data-theme="dark"] .scoreviewer-page svg.definition-scale {
+	color: #dcd8f4;
+	fill: currentColor;
+}
+
+[data-theme="dark"] .page-margin :is([fill="black"], [fill="#000000"], [fill="#000"]) {
+	fill: currentColor;
+}
+
+[data-theme="dark"] #output .scoreviewer-playing {
+	color: #6de3c0;
+	fill: currentColor;
+	stroke: currentColor;
+}
+
+[data-theme="dark"] #output .scoreviewer-playback-cursor {
+	fill: #b6a2ff;
+	stroke: none;
+}
+
+[data-theme="dark"] .scoreviewer-review-removed { color: #ff9ca3; }
+
+[data-theme="dark"] .reader-annotation-group[data-change="added"] { color: #70e1a3; }
+[data-theme="dark"] .reader-annotation-group[data-change="removed"] { color: #ff858d; }
+
+/* Lift only low-contrast colors for display, preserving the saved TSV. */
+[data-theme="dark"] .reader-annotation-group > :is(text, rect, path, circle, ellipse) {
+	color: color-mix(in srgb, currentColor 65%, white);
+	color: oklch(from currentColor max(l, .74) c h);
+}
+
+[data-theme="dark"] .reader-annotation-group text {
+	paint-order: stroke;
+	stroke: var(--score-background);
+	stroke-width: .18em;
+	stroke-linejoin: round;
+}
+
+[data-theme="dark"] .reader-annotation-selection rect { fill: #b6a2ff; }
+
+[data-theme="dark"] .scoreviewer-kern-editor #input.ace_editor {
+	background: #151b2b;
+	color: #f0ecff;
+}
+
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_scroller,
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_content {
+	background: #151b2b;
+}
+
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_gutter {
+	background: #111624;
+	color: #aab5ce;
+	border-color: #303d58;
+}
+
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_print-margin,
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_indent-guide {
+	display: none;
+}
+
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_cursor { color: #e8deff; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_marker-layer .ace_selection { background: #65509b70; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_marker-layer .ace_active-line { background: #ffffff0c; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_gutter-active-line { background: #ffffff0a; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_marker-layer .ace_selected-word { border-color: #b6a2ff; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_invisible { color: #595b70; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_bibliographic { color: #74d9a6; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_comment { color: #72d5a5; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_comment.ace_global { color: #84c9ef; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_comment.ace_layout { color: #e6ad79; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_exinterp { color: #ff9299; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_terminator { color: #ff9299; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_manip { color: #db9af1; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_interp { color: #d0b2ff; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_label { color: #e5bdff; background: #663ca334; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_unknown { color: #f1ce7a; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_barline { color: #a3a5bb; background: #ffffff0c; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_kern.ace_note { color: #e5e0ff; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_kern.ace_duration { color: #c6cee8; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_kern.ace_other { color: #ffad94; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_dot { color: #a3a5bb; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_invalid.ace_tab { background: #ff7777; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_invalid.ace_space { background: #8ad9e4; }
+[data-theme="dark"] .scoreviewer-kern-editor #input .ace_tooltip { background: #1c1e2b; color: #f4f3fc; border-color: #414358; }
+
 .scoreviewer-embedded.invalid #output,
 .scoreviewer-embedded.invalid #splitter {
 	background: transparent;

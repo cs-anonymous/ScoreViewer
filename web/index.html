@@ -3,9 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f8f4ec" />
-    <meta name="description" content="阅读、编辑和标注钢琴谱，把乐谱扫描件转换为可编辑格式，并用 INSPIRE 生成富有表现力的钢琴演奏。" />
-    <title>INSPIRE — From score to expressive performance</title>
+    <meta name="theme-color" content="#101421" />
+    <meta name="description" content="阅读、编辑、标注和分析钢琴乐谱。将扫描件转换为可编辑谱面，并用 INSPIRE 生成富有表现力的演奏。" />
+    <link rel="canonical" href="https://inspire0.com/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="INSPIRE" />
+    <meta property="og:url" content="https://inspire0.com/" />
+    <meta property="og:title" content="INSPIRE · 从乐谱到有表现力的演奏" />
+    <meta property="og:description" content="阅读、编辑、标注和分析钢琴乐谱。将扫描件转换为可编辑谱面，并用 INSPIRE 生成富有表现力的演奏。" />
+    <meta name="twitter:card" content="summary" />
+    <title>INSPIRE · 从乐谱到有表现力的演奏</title>
+    <script>
+      (() => {
+        let theme = 'dark'
+        try { theme = localStorage.getItem('inspire-theme') === 'light' ? 'light' : 'dark' } catch {}
+        document.documentElement.dataset.theme = theme
+        document.documentElement.style.colorScheme = theme
+      })()
+    </script>
     <link rel="icon" href="/favicon.ico?v=3" sizes="16x16 24x24 32x32 48x48" />
     <link rel="icon" type="image/png" href="/inspire.png?v=3" sizes="128x128" />
   </head>

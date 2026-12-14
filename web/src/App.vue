@@ -1,8 +1,8 @@
 <script setup>
-import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import {
   BookOpen, CodeXml, FileMusic, FilePlus, LibraryBig,
-  AudioLines, Columns2, History, Maximize, MessageCircle, Minimize, Music2, Plus, Rows2, Save, ScanLine, Search, SquarePen, Tag, UserRound, X,
+  AudioLines, Columns2, History, Maximize, MessageCircle, Minimize, Moon, Music2, Plus, Rows2, Save, ScanLine, Search, SquarePen, Sun, Tag, UserRound, X,
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
@@ -67,20 +67,56 @@ const scores = ref([])
 const tabs = ref([])
 const activeKey = ref(null)
 const route = ref(location.pathname)
-const language = ref(localStorage.getItem('inspire-language') === 'en' ? 'en' : 'zh')
-const localized = computed(() => language.value === 'zh' ? {
+function readPreference(key) {
+  try { return localStorage.getItem(key) } catch { return null }
+}
+function writePreference(key, value) {
+  try { localStorage.setItem(key, value) } catch {}
+}
+const language = ref(readPreference('inspire-language') === 'en' ? 'en' : 'zh')
+const theme = ref(readPreference('inspire-theme') === 'light' ? 'light' : 'dark')
+provide('language', language)
+provide('theme', theme)
+watch(theme, selected => {
+  document.documentElement.dataset.theme = selected
+  document.documentElement.style.colorScheme = selected
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content',
+    selected === 'dark' ? '#101421' : '#f5f3f8')
+  writePreference('inspire-theme', selected)
+}, { immediate: true })
+const zh = computed(() => language.value === 'zh')
+const localized = computed(() => zh.value ? {
   home: 'INSPIRE 首页', navigation: '工作区导航', reader: '读谱', library: '曲库', agent: '助手', omr: '识谱',
-  account: '账户设置',
+  account: '账户设置', switchTheme: '切换为浅色主题',
 } : {
   home: 'INSPIRE home', navigation: 'Main navigation', reader: 'Reader', library: 'Library', agent: 'Agent', omr: 'OMR',
-  account: 'Account settings',
+  account: 'Account settings', switchTheme: 'Switch to light theme',
+})
+const ui = computed(() => language.value === 'zh' ? {
+  showScore: '显示乐谱', showMelody: '显示 Melody', kernEditor: 'Kern 编辑器', fullscreen: '全屏',
+  annotations: '谱面标注', editTags: '编辑标签', horizontalPaging: '横向翻页', verticalScroll: '纵向滚动',
+  save: '保存', saveToLibrary: '保存到曲库', versionHistory: '版本历史', dismiss: '关闭提示',
+  openSource: '打开源码', resizeEditor: '调整编辑器宽度', openScores: '已打开的乐谱', unsaved: '有未保存的改动',
+  closeScore: title => '关闭 ' + title, openAnotherScore: '打开其他乐谱', startingReader: '正在启动读谱器…',
+  reopeningScores: '正在重新打开乐谱…', openScore: '打开一份乐谱', browseLibrary: '浏览曲库', openFile: '打开文件',
+  exitFullscreen: '退出全屏', annotate: '标注', backToChat: '返回对话', resizeMuseAgent: '调整 MuseAgent 宽度',
+  scoreEngine: 'Humdrum 乐谱编辑器', scoreLabel: '乐谱', saved: '已保存', unsavedChanges: '未保存改动',
+} : {
+  showScore: 'Show score notation', showMelody: 'Show Melody', kernEditor: 'Kern editor', fullscreen: 'Fullscreen',
+  annotations: 'Annotations', editTags: 'Edit tags', horizontalPaging: 'Horizontal paging', verticalScroll: 'Vertical scroll',
+  save: 'Save', saveToLibrary: 'Save to library', versionHistory: 'Version history', dismiss: 'Dismiss message',
+  openSource: 'Open source', resizeEditor: 'Resize editor', openScores: 'Open scores', unsaved: 'Unsaved changes',
+  closeScore: title => 'Close ' + title, openAnotherScore: 'Open another score', startingReader: 'Starting the reader…',
+  reopeningScores: 'Reopening scores…', openScore: 'Open a score', browseLibrary: 'Browse library', openFile: 'Open file',
+  exitFullscreen: 'Exit fullscreen', annotate: 'Annotate', backToChat: 'Back to chat', resizeMuseAgent: 'Resize MuseAgent',
+  scoreEngine: 'Humdrum score editor', scoreLabel: 'Score', saved: 'Saved', unsavedChanges: 'Unsaved changes',
 })
 watch(language, selected => {
-  localStorage.setItem('inspire-language', selected)
+  writePreference('inspire-language', selected)
   document.documentElement.lang = selected === 'zh' ? 'zh-CN' : 'en'
   document.title = selected === 'zh' ? 'INSPIRE · 从乐谱到有表现力的演奏'
     : 'INSPIRE — From score to expressive performance'
-})
+}, { immediate: true })
 let routeLocation = location.pathname + location.search
 const homeSessionProblem = ref('')
 const sessionLoading = ref(true)
@@ -201,7 +237,12 @@ const scoreHistoryEndpoint = computed(() => current.value?.writable ?
   '/api/scores/' + encodeURIComponent(current.value.id) + '/history' : undefined)
 const melodyPage = ref({ page: 0, pages: 0 })
 const settingsSection = computed(() => melodyRoute.value ? 'melody' : omrRoute.value ? 'omr' : route.value === '/library' ? 'library' : 'reader')
-const settingsTitle = computed(() => ({ melody: 'Melody', omr: 'OMR', library: 'Library', reader: 'Reader' })[settingsSection.value] + ' settings')
+const settingsTitle = computed(() => {
+  const names = language.value === 'zh'
+    ? { melody: 'Melody', omr: '识谱', library: '曲库', reader: '读谱' }
+    : { melody: 'Melody', omr: 'OMR', library: 'Library', reader: 'Reader' }
+  return language.value === 'zh' ? names[settingsSection.value] + '设置' : names[settingsSection.value] + ' settings'
+})
 const currentTags = computed(() => current.value ? tagsFrom(current.value.text, current.value.tags) : [])
 
 let startupTimer
@@ -396,6 +437,10 @@ function toggleRecordingSource(id) {
 }
 
 function openRecordings() {
+  if (recordingsError.value && !recordings.value.length && !recordingsLoading.value) {
+    recordingsError.value = ''
+    void loadRecordings()
+  }
   if (performance.value) expandedRecordingSources.value.add(recordingSource(performance.value.recording))
   if (!recordingsDialog.value.open) recordingsDialog.value.showModal()
 }
@@ -713,7 +758,7 @@ async function generatePerformance(signature, model = 'published', agentThread, 
         if (showResult) openRecordings()
         await loadRecordings()
         if (current.value?.id === result.score_id && recordings.value.some(item => item.id === result.recording_id)) {
-          recordingNotice.value = 'Recording saved. Select it below, then press Play in Reader.'
+          recordingNotice.value = zh.value ? '录音已保存。选择录音后即可在读谱页播放。' : 'Recording saved. Select it below, then press Play in Reader.'
         }
       }
     }
@@ -1166,7 +1211,7 @@ async function save(copy = false) {
     storedScore(tab, saved)
     if (copy && !recordings.value.length) void loadRecordings()
     if (copy) dialog.value.close()
-    feedback.value = 'Saved to your library.'
+    feedback.value = zh.value ? '已保存到我的曲库。' : 'Saved to your library.'
   } catch (error) {
     if (copy) dialogProblem.value = error.message
     else problem.value = error.message
@@ -1352,9 +1397,6 @@ onMounted(async () => {
   addEventListener('pagehide', saveReaderWorkspace)
   document.addEventListener('visibilitychange', flushReaderWorkspace)
   document.addEventListener('fullscreenchange', fullscreenChanged)
-  document.documentElement.lang = language.value === 'zh' ? 'zh-CN' : 'en'
-  document.title = language.value === 'zh' ? 'INSPIRE · 从乐谱到有表现力的演奏'
-    : 'INSPIRE — From score to expressive performance'
   try { await refreshAccount() }
   catch (error) { homeSessionProblem.value = error.message }
   sessionLoading.value = false
@@ -1384,8 +1426,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <HomePage v-if="!account" :change-session="homeSession" :checking="sessionLoading" :language="language"
-    :session-problem="homeSessionProblem" @home="goHome" @update:language="language = $event" />
+  <HomePage v-if="!account" :change-session="homeSession" :checking="sessionLoading" :language="language" :theme="theme"
+    :session-problem="homeSessionProblem" @home="goHome" @update:language="language = $event" @update:theme="theme = $event" />
 
   <div v-if="account" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader, 'agent-app': agentRoute }">
     <header class="site-header app-header">
@@ -1400,40 +1442,44 @@ onBeforeUnmount(() => {
       </div>
       <div class="top-actions">
         <HomeLanguage :language="language" @change="language = $event" />
+        <button type="button" class="icon-button theme-toggle" :aria-pressed="theme === 'dark'"
+          :aria-label="theme === 'dark' ? localized.switchTheme : (language === 'zh' ? '切换为暗色主题' : 'Switch to dark theme')"
+          :title="theme === 'dark' ? localized.switchTheme : (language === 'zh' ? '切换为暗色主题' : 'Switch to dark theme')"
+          @click="theme = theme === 'dark' ? 'light' : 'dark'"><Sun v-if="theme === 'dark'" :size="17" /><Moon v-else :size="17" /></button>
         <button v-if="!agentRoute" type="button" class="icon-button" aria-label="MuseAgent" title="MuseAgent"
           :aria-pressed="assistantOpen" @click="toggleAssistant()"><MessageCircle :size="18" /></button>
         <button v-if="reader" type="button" class="icon-button view-toggle" :aria-pressed="melodyRoute"
-          :aria-label="melodyRoute ? 'Show score notation' : 'Show Melody'" :title="melodyRoute ? 'Show score notation' : 'Show Melody'" @click="toggleMelody">
-          <BookOpen v-if="melodyRoute" :size="18" /><AudioLines v-else :size="18" /><span>{{ melodyRoute ? 'Score' : 'Melody' }}</span>
+          :aria-label="melodyRoute ? ui.showScore : ui.showMelody" :title="melodyRoute ? ui.showScore : ui.showMelody" @click="toggleMelody">
+          <BookOpen v-if="melodyRoute" :size="18" /><AudioLines v-else :size="18" /><span>{{ melodyRoute ? ui.scoreLabel : 'Melody' }}</span>
         </button>
         <template v-if="reader && current">
-          <button v-if="!melodyRoute" type="button" class="icon-button" :aria-pressed="kernPane" aria-label="Kern editor"
-            :aria-description="kernSaveStatus" :title="'Kern editor · ' + kernSaveStatus" :disabled="Boolean(current.agentPreview)"
+          <button v-if="!melodyRoute" type="button" class="icon-button" :aria-pressed="kernPane" :aria-label="ui.kernEditor"
+            :aria-description="kernSaveStatus === 'Saved' ? ui.saved : ui.unsavedChanges" :title="ui.kernEditor + ' · ' + (kernSaveStatus === 'Saved' ? ui.saved : ui.unsavedChanges)" :disabled="Boolean(current.agentPreview)"
             @click="toggleSource()"><CodeXml :size="19" /><span class="editor-save-dot" :data-save-status="kernSaveStatus" aria-hidden="true"></span></button>
-          <button type="button" class="icon-button" title="Fullscreen" aria-label="Fullscreen" @click="toggleFullscreen"><Maximize :size="17" /></button>
+          <button type="button" class="icon-button" :title="ui.fullscreen" :aria-label="ui.fullscreen" @click="toggleFullscreen"><Maximize :size="17" /></button>
           <template v-if="!melodyRoute">
-            <button type="button" class="icon-button" aria-label="Annotations" :aria-pressed="annotationsPane"
-              :aria-description="annotationSaveStatus || undefined"
-              :title="annotationSaveStatus ? 'Annotations · ' + annotationSaveStatus : 'Annotations'" :disabled="Boolean(current.agentPreview)"
+            <button type="button" class="icon-button" :aria-label="ui.annotations" :aria-pressed="annotationsPane"
+              :aria-description="annotationSaveStatus ? annotationSaveStatus === 'Saved' ? ui.saved : ui.unsavedChanges : undefined"
+              :title="annotationSaveStatus ? ui.annotations + ' · ' + (annotationSaveStatus === 'Saved' ? ui.saved : ui.unsavedChanges) : ui.annotations" :disabled="Boolean(current.agentPreview)"
               @click="annotationsPane ? annotationsOpen = false : openAnnotations()"><SquarePen :size="18" />
               <span v-if="annotationSaveStatus" class="editor-save-dot" :data-save-status="annotationSaveStatus" aria-hidden="true"></span>
             </button>
-            <button type="button" class="icon-button score-shortcut" title="Edit tags" aria-label="Edit tags" :disabled="Boolean(current.agentPreview)" @click="editTags"><Tag :size="18" /></button>
-            <button type="button" class="icon-button score-shortcut" :aria-label="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" :title="preferences.readingMode === 'scroll' ? 'Horizontal paging' : 'Vertical scroll'" @click="setReader({ readingMode: preferences.readingMode === 'scroll' ? 'page' : 'scroll' })">
+            <button type="button" class="icon-button score-shortcut" :title="ui.editTags" :aria-label="ui.editTags" :disabled="Boolean(current.agentPreview)" @click="editTags"><Tag :size="18" /></button>
+            <button type="button" class="icon-button score-shortcut" :aria-label="preferences.readingMode === 'scroll' ? ui.horizontalPaging : ui.verticalScroll" :title="preferences.readingMode === 'scroll' ? ui.horizontalPaging : ui.verticalScroll" @click="setReader({ readingMode: preferences.readingMode === 'scroll' ? 'page' : 'scroll' })">
               <Columns2 v-if="preferences.readingMode === 'scroll'" :size="17" /><Rows2 v-else :size="17" />
             </button>
-            <button type="button" class="icon-button" :title="current.writable ? 'Save' : 'Save to library'" :aria-label="current.writable ? 'Save' : 'Save to library'" :disabled="Boolean(current.agentPreview) || busy" @click="save()"><Save :size="19" /></button>
-            <button type="button" class="icon-button" title="Version history" aria-label="Version history" @click="versionHistory?.open()"><History :size="18" /></button>
+            <button type="button" class="icon-button" :title="current.writable ? ui.save : ui.saveToLibrary" :aria-label="current.writable ? ui.save : ui.saveToLibrary" :disabled="Boolean(current.agentPreview) || busy" @click="save()"><Save :size="19" /></button>
+            <button type="button" class="icon-button" :title="ui.versionHistory" :aria-label="ui.versionHistory" @click="versionHistory?.open()"><History :size="18" /></button>
           </template>
         </template>
         <SettingsDropdown v-if="!accountRoute && route !== '/'" :title="settingsTitle" :route-key="route">
           <template #default="{ close }">
             <PanelSettings :section="settingsSection" :settings="pageSettings[settingsSection]" @change="changePanelSettings" />
             <details v-if="current && reader && settingsSection === 'reader'" class="reader-annotation-settings">
-              <summary>Annotation settings</summary>
+              <summary>{{ language === 'zh' ? '标注外观' : 'Annotation appearance' }}</summary>
               <div ref="annotationSettings"></div>
             </details>
-            <button v-if="current && settingsSection === 'reader'" class="text-button" type="button" @click="close(); editTags()">Edit score tags</button>
+            <button v-if="current && settingsSection === 'reader'" class="text-button" type="button" @click="close(); editTags()">{{ language === 'zh' ? '编辑乐谱标签' : 'Edit score tags' }}</button>
           </template>
         </SettingsDropdown>
         <a class="icon-button" href="/account" :aria-label="localized.account" :aria-current="accountRoute ? 'page' : undefined"
@@ -1444,14 +1490,14 @@ onBeforeUnmount(() => {
 
     <div v-if="problem || feedback" class="notice workspace-notice" :class="{ warning: problem }" :role="problem ? 'alert' : 'status'">
       <span>{{ problem || feedback }}</span>
-      <button type="button" class="icon-button" title="Dismiss message" aria-label="Dismiss message" @click="problem = ''; feedback = ''"><X :size="17" /></button>
+        <button type="button" class="icon-button" :title="ui.dismiss" :aria-label="ui.dismiss" @click="problem = ''; feedback = ''"><X :size="17" /></button>
     </div>
 
     <div class="workspace-grid" :class="{ 'assistant-layout': !agentRoute && assistantOpen, 'assistant-expanded': !agentRoute && assistantExpanded, 'assistant-resizing': assistantDragging }"
       :style="{ '--assistant-width': assistantWidth + '%' }">
     <div class="workspace-content">
-    <HomePage v-if="route === '/'" :user="account" :change-session="homeSession" :language="language"
-      @enter="navigate('/reader')" @update:language="language = $event" />
+    <HomePage v-if="route === '/'" :user="account" :change-session="homeSession" :language="language" :theme="theme"
+      @enter="navigate('/reader')" @update:language="language = $event" @update:theme="theme = $event" />
 
     <AgentPage v-if="agentRoute" :thread-id="agentThreadId" :scores="scores"
       @select="selectAgentThread" @workspace="openAgentWorkspace" @open-score="openOmrScore" />
@@ -1484,7 +1530,7 @@ onBeforeUnmount(() => {
       }" :style="{ '--reader-split-size': readerSplit + '%' }">
       <div v-if="current && ((!melodyRoute && renderProblem) || audio.state.error)" class="notice warning reader-notice" role="alert">
         <span>{{ audio.state.error || renderProblem }}</span>
-        <button v-if="!melodyRoute && renderProblem && !kernPane" class="text-button" type="button" @click="toggleSource(true)">Open source</button>
+        <button v-if="!melodyRoute && renderProblem && !kernPane" class="text-button" type="button" @click="toggleSource(true)">{{ ui.openSource }}</button>
       </div>
       <KernRhythmIssues v-if="current && !melodyRoute" :issues="rhythmIssues" @locate="locateRhythmIssue" />
 
@@ -1497,8 +1543,8 @@ onBeforeUnmount(() => {
           @agent-run="trackAnnotationRun" @agent-refresh="scoreAssistant?.readState()"
           @agent-stop="scoreAssistant?.stop()" @inspect-group="openAnnotations" />
         <iframe ref="editor" class="reader-engine" :class="{ 'reader-engine-background': melodyRoute }"
-          src="/vhv/?scoreviewer=1&workspace=reader" title="Humdrum score editor" allow="autoplay" :aria-hidden="!current || melodyRoute" :tabindex="melodyRoute ? -1 : undefined" />
-        <div v-if="readerPanelOpen" class="reader-divider" role="separator" tabindex="0" aria-label="Resize editor"
+          src="/vhv/?scoreviewer=1&workspace=reader" :title="ui.scoreEngine" allow="autoplay" :aria-hidden="!current || melodyRoute" :tabindex="melodyRoute ? -1 : undefined" />
+        <div v-if="readerPanelOpen" class="reader-divider" role="separator" tabindex="0" :aria-label="ui.resizeEditor"
           :aria-orientation="readerStacked ? 'horizontal' : 'vertical'" :aria-valuemin="readerSplitMin"
           :aria-valuemax="readerSplitMax" :aria-valuenow="readerSplit"
           @pointerdown="startReaderResize" @pointermove="resizeReader" @lostpointercapture="finishReaderResize"
@@ -1508,19 +1554,19 @@ onBeforeUnmount(() => {
             :playing="audio.state.playing" :timeline="performance?.timeline" :recording-selected="Boolean(performance)"
             @page="melodyPage = $event" />
         </div>
-        <div v-if="tabs.length" class="tab-strip" aria-label="Open scores">
+        <div v-if="tabs.length" class="tab-strip" :aria-label="ui.openScores">
           <div v-for="tab in tabs" :key="tab.key" class="score-tab" :class="{ active: activeKey === tab.key }">
             <button type="button" class="tab-label" :aria-current="activeKey === tab.key ? 'true' : undefined" :title="tab.title" @click="activate(tab, melodyRoute)">
-              <Music2 :size="14" /><span>{{ tab.title }}</span><span v-if="tab.dirty" class="unsaved-dot" title="Unsaved changes"><span class="sr-only">Unsaved changes</span></span>
+              <Music2 :size="14" /><span>{{ tab.title }}</span><span v-if="tab.dirty" class="unsaved-dot" :title="ui.unsaved"><span class="sr-only">{{ ui.unsaved }}</span></span>
             </button>
-            <button class="tab-close icon-button" type="button" :title="'Close ' + tab.title" :aria-label="'Close ' + tab.title" @click="closeTab(tab)"><X :size="15" /></button>
+            <button class="tab-close icon-button" type="button" :title="ui.closeScore(tab.title)" :aria-label="ui.closeScore(tab.title)" @click="closeTab(tab)"><X :size="15" /></button>
           </div>
-          <a class="icon-button add-tab" href="/library" title="Open another score" aria-label="Open another score" @click.prevent="navigate('/library')"><Plus :size="18" /></a>
+          <a class="icon-button add-tab" href="/library" :title="ui.openAnotherScore" :aria-label="ui.openAnotherScore" @click.prevent="navigate('/library')"><Plus :size="18" /></a>
         </div>
         <div v-if="!current" class="reader-empty">
           <span class="empty-icon"><BookOpen :size="33" :stroke-width="1.5" /></span>
-          <h1>{{ starting ? 'Starting the reader…' : restoringReader ? 'Reopening scores…' : 'Open a score' }}</h1>
-        <div v-if="!starting && !restoringReader" class="empty-actions"><a class="primary" href="/library" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Browse library</a><button class="secondary" :disabled="!ready" type="button" @click="filePicker.click()"><FilePlus :size="17" /> Open file</button></div>
+          <h1>{{ starting ? ui.startingReader : restoringReader ? ui.reopeningScores : ui.openScore }}</h1>
+        <div v-if="!starting && !restoringReader" class="empty-actions"><a class="primary" href="/library" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> {{ ui.browseLibrary }}</a><button class="secondary" :disabled="!ready" type="button" @click="filePicker.click()"><FilePlus :size="17" /> {{ ui.openFile }}</button></div>
         </div>
         <Transition><output v-if="!melodyRoute && zoomIndicator !== null" class="zoom-indicator" aria-live="polite">{{ zoomIndicator }}%</output></Transition>
 
@@ -1530,7 +1576,7 @@ onBeforeUnmount(() => {
           :page="melodyRoute ? melodyPage.page : page" :first-page="melodyRoute ? undefined : firstVisiblePage"
           :last-page="melodyRoute ? undefined : lastVisiblePage" :pages="melodyRoute ? melodyPage.pages : pages"
           @toggle="togglePlayback" @recordings="openRecordings" @rate="rate = $event" @seek="movePosition($event, true)">
-          <button v-if="focus" class="icon-button" type="button" title="Exit fullscreen" aria-label="Exit fullscreen" @click="toggleFullscreen"><Minimize :size="18" /></button>
+          <button v-if="focus" class="icon-button" type="button" :title="ui.exitFullscreen" :aria-label="ui.exitFullscreen" @click="toggleFullscreen"><Minimize :size="18" /></button>
         </PlaybackControls>
         <AssistantChat v-if="reader && current && (!linkedScore || linkedScore === scoreAssistantResource)" ref="scoreAssistant" :key="scoreAssistantResource"
           :mode="scoreAssistantMode" :endpoint="scoreAssistantEndpoint" :guidance="current.title"
@@ -1544,15 +1590,15 @@ onBeforeUnmount(() => {
           :custom-composer="!melodyRoute && annotationChatOpen"
           @preview="previewScoreDraft" @decide="decideScoreDraft" @locate="locateScoreReference" @open-score="openOmrScore">
           <template v-if="!melodyRoute" #actions>
-            <button type="button" class="text-button" :disabled="busy || !rendered || Boolean(current.agentPreview)" @click="openAnnotationChat">Annotate</button>
+            <button type="button" class="text-button" :disabled="busy || !rendered || Boolean(current.agentPreview)" @click="openAnnotationChat">{{ ui.annotate }}</button>
           </template>
           <template v-if="!melodyRoute" #review-actions>
             <div ref="annotationReview"></div>
           </template>
           <template v-if="!melodyRoute" #composer>
             <div class="annotation-composer-bar">
-              <strong>Annotate</strong>
-              <button type="button" class="text-button" @click="annotationChatOpen = false">Back to chat</button>
+              <strong>{{ ui.annotate }}</strong>
+              <button type="button" class="text-button" @click="annotationChatOpen = false">{{ ui.backToChat }}</button>
             </div>
             <div ref="annotationComposer"></div>
           </template>
@@ -1562,7 +1608,7 @@ onBeforeUnmount(() => {
 
     </div>
     <div v-if="!agentRoute && assistantOpen && !assistantExpanded" class="assistant-divider" role="separator"
-      tabindex="0" aria-label="Resize MuseAgent" aria-orientation="vertical" aria-valuemin="20" aria-valuemax="60"
+      tabindex="0" :aria-label="ui.resizeMuseAgent" aria-orientation="vertical" aria-valuemin="20" aria-valuemax="60"
       :aria-valuenow="Math.round(assistantWidth)" @keydown="resizeAssistantWithKeyboard"
       @pointerdown="startAssistantResize" @pointermove="resizeAssistant" @lostpointercapture="assistantDragging = false"></div>
     <div v-show="!agentRoute && assistantOpen" ref="assistantDock" class="assistant-dock"></div>
@@ -1573,36 +1619,37 @@ onBeforeUnmount(() => {
       :restore-disabled="busy || current.dirty || Boolean(current.agentPreview)"
       empty-message="Save this score to My Library to start its version history." />
 
-    <dialog ref="recordingsDialog" class="recordings-dialog" aria-label="Choose recording">
+    <dialog ref="recordingsDialog" class="recordings-dialog" aria-labelledby="recordings-title">
       <div class="recordings-heading">
-        <h2>Recordings</h2>
-        <button class="icon-button" type="button" title="Close recordings" aria-label="Close recordings" @click="recordingsDialog.close()"><X :size="18" /></button>
+        <h2 id="recordings-title">{{ zh ? '录音与演奏' : 'Recordings' }}</h2>
+        <button class="icon-button" type="button" :aria-label="zh ? '关闭录音面板' : 'Close recordings'" @click="recordingsDialog.close()"><X :size="18" /></button>
       </div>
       <div v-if="readerRoute && current" class="recording-synthesis">
         <button type="button" class="secondary" :disabled="!rendered || busy || Boolean(current.agentPreview)"
-          @click="generatePerformance(undefined, 'v1')"><AudioLines :size="17" /> Synthesize with INSPIRE V1</button>
-        <p v-if="currentSynthesis.length > 1" role="status">{{ currentSynthesis.length }} synthesis requests in progress…</p>
+          @click="generatePerformance(undefined, 'v1')"><AudioLines :size="17" /> {{ zh ? '使用 INSPIRE V1 合成演奏' : 'Synthesize with INSPIRE V1' }}</button>
+        <p v-if="currentSynthesis.length > 1" role="status">{{ zh ? '正在合成 ' + currentSynthesis.length + ' 份演奏…' : currentSynthesis.length + ' synthesis requests in progress…' }}</p>
         <p v-else-if="currentSynthesis.length" role="status">{{ currentSynthesis[0].status }}</p>
         <p v-else-if="recordingNotice" role="status">{{ recordingNotice }}</p>
-        <p v-else>{{ current.writable && !current.dirty ? 'Saves a new recording with this score in My Library.' : 'Saves the recording with a private copy of the current score in My Library.' }}</p>
+        <p v-else-if="current.writable && !current.dirty">{{ zh ? '新录音将保存到我的曲库，与这份乐谱关联。' : 'Saves a new recording with this score in My Library.' }}</p>
+        <p v-else>{{ zh ? '录音与当前乐谱的个人副本将一起保存到我的曲库。' : 'Saves the recording with a private copy of the current score in My Library.' }}</p>
       </div>
       <button class="recording-choice" type="button" :aria-pressed="!performance" :disabled="performanceLoading" @click="chooseRecording(null)">
-        <span>Score MIDI</span><small>Generated from the current score</small>
+        <span>Score MIDI</span><small>{{ zh ? '从当前乐谱生成' : 'Generated from the current score' }}</small>
       </button>
       <label v-if="recordings.length" class="search-field">
-        <Search :size="17" /><input v-model="recordingQuery" type="search" placeholder="Search recordings" aria-label="Search recordings" />
+        <Search :size="17" /><input v-model="recordingQuery" type="search" :placeholder="zh ? '搜索录音' : 'Search recordings'" :aria-label="zh ? '搜索录音' : 'Search recordings'" />
       </label>
       <p v-if="recordingsError" role="alert">{{ recordingsError }}</p>
-      <p v-else-if="recordingsLoading" role="status">Loading recordings…</p>
-      <p v-else-if="performanceLoading" role="status">Loading alignment…</p>
-      <p v-else-if="!recordings.length">No linked performances for this score.</p>
-      <p v-else-if="!matchingRecordings.length">No matching recordings.</p>
+      <p v-else-if="recordingsLoading" role="status">{{ zh ? '正在加载录音…' : 'Loading recordings…' }}</p>
+      <p v-else-if="performanceLoading" role="status">{{ zh ? '正在加载对齐数据…' : 'Loading alignment…' }}</p>
+      <p v-else-if="!recordings.length">{{ zh ? '此乐谱暂无关联演奏。' : 'No linked performances for this score.' }}</p>
+      <p v-else-if="!matchingRecordings.length">{{ zh ? '没有匹配的录音。' : 'No matching recordings.' }}</p>
       <div v-if="recordingFolders.length" class="recording-tree">
         <div class="tree-toolbar">
-          <span>{{ matchingRecordings.length.toLocaleString() }} {{ matchingRecordings.length === 1 ? 'recording' : 'recordings' }}</span>
+          <span>{{ matchingRecordings.length.toLocaleString() }} {{ zh ? '份录音' : matchingRecordings.length === 1 ? 'recording' : 'recordings' }}</span>
           <button class="text-button" type="button"
             @click="expandedRecordingSources = recordingSourcesExpanded ? new Set() : new Set(visibleRecordingSources)">
-            {{ recordingSourcesExpanded ? 'Collapse all' : 'Expand all' }}
+            {{ recordingSourcesExpanded ? (zh ? '全部收起' : 'Collapse all') : (zh ? '全部展开' : 'Expand all') }}
           </button>
         </div>
         <TreeList :nodes="recordingFolders" :expanded="expandedRecordingSources" @toggle="toggleRecordingSource">
@@ -1612,7 +1659,7 @@ onBeforeUnmount(() => {
               <FileMusic :size="17" />
               <span class="tree-title">
                 {{ recording.label }}
-                <small><template v-if="recording.createdAt">{{ recordingDate.format(new Date(recording.createdAt)) }} · </template><template v-if="recording.transcription">Transcribed MIDI · </template>{{ recording.alignmentKind === 'note' ? 'Note alignment' : recording.aligned ? 'Beat alignment available' : 'MIDI only' }}</small>
+                <small><template v-if="recording.createdAt">{{ recordingDate.format(new Date(recording.createdAt)) }} · </template><template v-if="recording.transcription">{{ zh ? '转录 MIDI' : 'Transcribed MIDI' }} · </template>{{ recording.alignmentKind === 'note' ? (zh ? '逐音对齐' : 'Note alignment') : recording.aligned ? (zh ? '逐拍对齐' : 'Beat alignment available') : (zh ? '仅 MIDI' : 'MIDI only') }}</small>
               </span>
             </button>
           </template>
@@ -1622,21 +1669,22 @@ onBeforeUnmount(() => {
 
     <dialog ref="dialog" aria-labelledby="save-score-heading">
       <form @submit.prevent="save(true)">
-        <h2 id="save-score-heading">Save to My Library</h2>
-        <label>Title<input v-model.trim="metadata.title" required maxlength="250" /></label>
-        <label>Composer<input v-model.trim="metadata.composer" maxlength="250" /></label>
-        <label>Style<input v-model.trim="metadata.style" maxlength="250" /></label>
+        <h2 id="save-score-heading">{{ zh ? '保存到我的曲库' : 'Save to My Library' }}</h2>
+        <label>{{ zh ? '曲名' : 'Title' }}<input v-model.trim="metadata.title" required maxlength="250" /></label>
+        <label>{{ zh ? '作曲家' : 'Composer' }}<input v-model.trim="metadata.composer" maxlength="250" /></label>
+        <label>{{ zh ? '风格' : 'Style' }}<input v-model.trim="metadata.style" maxlength="250" /></label>
         <p v-if="dialogProblem" role="alert">{{ dialogProblem }}</p>
-        <div class="dialog-actions"><button class="secondary" type="button" :disabled="busy" @click="dialog.close()">Cancel</button><button class="primary" type="submit" :disabled="busy">Save score</button></div>
+        <div class="dialog-actions"><button class="secondary" type="button" :disabled="busy" @click="dialog.close()">{{ zh ? '取消' : 'Cancel' }}</button><button class="primary" type="submit" :disabled="busy">{{ zh ? '保存乐谱' : 'Save score' }}</button></div>
       </form>
     </dialog>
 
     <dialog ref="tagsDialog">
       <form @submit.prevent="updateTags">
-        <h2>Score tags</h2>
-        <label>Tags, separated by commas<input v-model="tagsInput" maxlength="1000" placeholder="Practice, Favorite" /></label>
-        <p>Tags are written to the <code>!!!LAB:</code> line in the score.</p>
-        <div class="dialog-actions"><button type="button" class="secondary" @click="tagsDialog.close()">Cancel</button><button class="primary" type="submit">Apply tags</button></div>
+        <h2>{{ zh ? '乐谱标签' : 'Score tags' }}</h2>
+        <label>{{ zh ? '标签，以逗号分隔' : 'Tags, separated by commas' }}<input v-model="tagsInput" maxlength="1000" :placeholder="zh ? '练习, 收藏' : 'Practice, Favorite'" /></label>
+        <p v-if="zh">标签将写入乐谱的 <code>!!!LAB:</code> 行。</p>
+        <p v-else>Tags are written to the <code>!!!LAB:</code> line in the score.</p>
+        <div class="dialog-actions"><button type="button" class="secondary" @click="tagsDialog.close()">{{ zh ? '取消' : 'Cancel' }}</button><button class="primary" type="submit">{{ zh ? '应用标签' : 'Apply tags' }}</button></div>
       </form>
     </dialog>
   </div>

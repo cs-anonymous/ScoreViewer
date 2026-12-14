@@ -28,3 +28,64 @@
   color: var(--reader-editor-gutter-text);
   border-right: 1px solid var(--reader-editor-gutter-border);
 }
+
+:root[data-theme="dark"] .annotation-tsv-editor .cm-editor {
+	color-scheme: dark;
+	--reader-editor-background: var(--paper, #151b2b);
+	--reader-editor-gutter: #111827;
+	--reader-editor-gutter-text: var(--muted, #aab5ce);
+	--reader-editor-gutter-border: var(--line, #303d58);
+	background: var(--reader-editor-background);
+	color: var(--text, #f0ecff);
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .cm-content {
+	caret-color: #ded4ff;
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .cm-cursor,
+:root[data-theme="dark"] .annotation-tsv-editor .cm-dropCursor {
+	border-color: #ded4ff;
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .cm-selectionBackground,
+:root[data-theme="dark"] .annotation-tsv-editor .cm-content ::selection {
+	background: #65509b80;
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .cm-activeLine,
+:root[data-theme="dark"] .annotation-tsv-editor .cm-activeLineGutter {
+	background: #ffffff0c;
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .annotation-tsv-line[data-selected="true"] {
+	box-shadow: inset 2px 0 #bba3ff;
+	background: #30284d;
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .annotation-tsv-line[data-change="add"] {
+	background: #183b2c;
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .annotation-tsv-line[data-change="remove"] {
+	background: #48252d;
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .cm-tooltip {
+	border-color: #414358;
+	background: #1b2538;
+	color: #f0ecff;
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .cm-panels {
+	border-color: #303d58;
+	background: #151b2b;
+	color: #f0ecff;
+}
+
+:root[data-theme="dark"] .annotation-tsv-editor .cm-panels input,
+:root[data-theme="dark"] .annotation-tsv-editor .cm-panels button {
+	border-color: #414358;
+	background: #1b2538;
+	color: #f0ecff;
+}

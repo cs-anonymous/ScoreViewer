@@ -1,6 +1,6 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ArrowUpRight, Maximize, Minimize, Plus, Send, Trash2, X } from '@lucide/vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { ArrowUpRight, Check, Maximize, Minimize, Plus, Send, Sparkles, Square, Trash2, Undo2, X } from '@lucide/vue'
 import { agentApi } from './agentApi.js'
 import { submitOnEnter } from './agentContext.js'
 import { renderAgentMarkdown } from './agentMarkdown.js'
@@ -17,7 +17,21 @@ const props = defineProps({
 const emit = defineEmits([
   'preview', 'decide', 'response', 'page-saved', 'select-page', 'locate', 'open-score', 'thread', 'toggle', 'expand', 'open-agent', 'deleted',
 ])
-const operationTitles = { edit: 'Edit', form: 'Form analysis', synthesize: 'Synthesize', review: 'Review pages' }
+const language = inject('language')
+const zh = computed(() => language.value === 'zh')
+const operationTitles = computed(() => zh.value
+  ? { edit: '编辑', form: '曲式分析', synthesize: '合成演奏', review: '校订乐谱' }
+  : { edit: 'Edit', form: 'Form analysis', synthesize: 'Synthesize', review: 'Review pages' })
+const greeting = computed(() => {
+  if (state.value?.context_available === false) return zh.value ? '无法访问这段对话关联的内容。' : 'The linked content is unavailable.'
+  switch (props.mode) {
+    case 'library': return zh.value ? '想找哪位作曲家的作品？' : 'Whose music are you looking for?'
+    case 'omr': return zh.value ? '想核对哪一页的识谱结果？' : 'Which page would you like to check?'
+    case 'melody':
+    case 'reader': return zh.value ? '想了解这首曲子的哪一部分？' : 'What would you like to explore in this score?'
+    default: return zh.value ? '今天想聊点什么？' : 'What would you like to discuss?'
+  }
+})
 const editPrompt = '请按以下要求修改当前乐谱，保留其余记谱内容，并提供可预览的修改建议。\n\n修改要求：'
 const formPrompt = '请分析当前乐谱的曲式。先概述整体曲式与主调，再用 Markdown 表格列出段落、乐句的小节范围及主要调性变化。结合主题重复、对比、再现或终止式说明划分依据，并指出有歧义的边界。'
 const formAnnotationPrompt = `请同时用 Annotation 把曲式标到谱内，每个有标注的页面合成一组。
@@ -309,8 +323,8 @@ async function recognize() {
 
 async function deleteConversation() {
   const active = state.value
-  if (!active || !canChangeThread.value || pending.value ||
-      !window.confirm(`Delete “${active.title}” and its messages?`)) return
+  if (!active || !canChangeThread.value || pending.value) return
+  if (!window.confirm(zh.value ? `删除“${active.title}”及全部消息？` : `Delete “${active.title}” and its messages?`)) return
   try {
     await agentApi('/api/agent/threads/' + encodeURIComponent(active.id), { method: 'DELETE' })
     if (selected.value !== active.id) return
@@ -394,62 +408,68 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport v-if="dock || standalone" :to="dock || 'body'" :disabled="standalone">
-    <section v-if="visible" class="agent-chat" aria-label="MuseAgent" @keydown.esc.stop="!standalone && emit('toggle', false)">
-      <header class="agent-chat-header">
-        <div><h2>MuseAgent</h2><p v-if="guidance">{{ guidance }}</p></div>
-        <div v-if="!standalone" class="agent-chat-buttons">
-          <button v-if="state" type="button" class="icon-button" title="Open in Agent workspace"
-            aria-label="Open in Agent workspace" @click="emit('open-agent', state.id)"><ArrowUpRight :size="17" /></button>
-          <button type="button" class="icon-button" :title="expanded ? 'Restore sidebar' : 'Expand MuseAgent'"
-            :aria-label="expanded ? 'Restore sidebar' : 'Expand MuseAgent'" @click="emit('expand')">
+    <section v-if="visible" class="agent-chat" :aria-label="zh ? 'MuseAgent 助手' : 'MuseAgent'" @keydown.esc.stop="!standalone && emit('toggle', false)">
+      <header v-if="!standalone" class="agent-chat-header">
+        <div class="agent-chat-title">
+          <h2><Sparkles :size="18" />MuseAgent</h2>
+          <p v-if="guidance && mode !== 'library'" :title="guidance">{{ guidance }}</p>
+        </div>
+        <div class="agent-chat-buttons">
+          <button v-if="state" type="button" class="icon-button" :title="zh ? '在助手工作区打开' : 'Open in Agent workspace'"
+            :aria-label="zh ? '在助手工作区打开' : 'Open in Agent workspace'" @click="emit('open-agent', state.id)"><ArrowUpRight :size="17" /></button>
+          <button type="button" class="icon-button" :title="expanded ? (zh ? '恢复侧栏' : 'Restore sidebar') : (zh ? '展开助手' : 'Expand MuseAgent')"
+            :aria-label="expanded ? (zh ? '恢复侧栏' : 'Restore sidebar') : (zh ? '展开助手' : 'Expand MuseAgent')" @click="emit('expand')">
             <Minimize v-if="expanded" :size="17" /><Maximize v-else :size="17" />
           </button>
-          <button type="button" class="icon-button" title="Close MuseAgent" aria-label="Close MuseAgent"
+          <button type="button" class="icon-button" :title="zh ? '关闭助手' : 'Close MuseAgent'" :aria-label="zh ? '关闭助手' : 'Close MuseAgent'"
             @click="emit('toggle', false)"><X :size="18" /></button>
         </div>
       </header>
 
       <div v-if="!standalone && state" class="agent-chat-picker">
-        <select :value="selected" aria-label="Current conversation" :disabled="!canChangeThread"
+        <select :value="selected" :aria-label="zh ? '当前对话' : 'Current conversation'" :disabled="!canChangeThread"
           @change="select($event.target.value)">
           <option v-for="thread in state.threads" :key="thread.id" :value="thread.id">
             {{ thread.title }}
           </option>
         </select>
-        <button type="button" class="icon-button" title="New conversation" aria-label="New conversation"
+        <button type="button" class="icon-button" :title="zh ? '新建对话' : 'New conversation'" :aria-label="zh ? '新建对话' : 'New conversation'"
           :disabled="!canChangeThread" @click="create"><Plus :size="18" /></button>
-        <button type="button" class="icon-button agent-delete" title="Delete conversation" aria-label="Delete conversation"
+        <button type="button" class="icon-button agent-delete" :title="zh ? '删除对话' : 'Delete conversation'" :aria-label="zh ? '删除对话' : 'Delete conversation'"
           :disabled="!canChangeThread || pending" @click="deleteConversation"><Trash2 :size="16" /></button>
       </div>
 
-      <div ref="transcript" class="agent-chat-history" role="log" aria-label="Conversation">
-        <p v-if="!state?.messages.length && !pending" class="agent-chat-empty">{{ state ? 'Start a conversation.' : 'Opening conversation…' }}</p>
+      <div ref="transcript" class="agent-chat-history" role="log" :aria-label="zh ? '对话' : 'Conversation'">
+        <div v-if="!state?.messages.length && !pending && !problem" class="agent-chat-empty">
+          <Sparkles :size="28" :stroke-width="1.5" />
+          <p>{{ state ? greeting : (zh ? '正在打开对话…' : 'Opening conversation…') }}</p>
+        </div>
         <div v-for="message in state?.messages || []" :key="message.id" class="agent-bubble" :data-role="message.role">
           <button v-if="message.page" type="button" class="text-button" :disabled="busy"
-            @click="emit('select-page', message.page)">Page {{ message.page }}</button>
+            @click="emit('select-page', message.page)">{{ zh ? '第 ' + message.page + ' 页' : 'Page ' + message.page }}</button>
           <div v-if="message.role === 'assistant'" class="agent-markdown" @click="clickMessage"
             v-html="renderAgentMarkdown(message.page ? message.text.replace(/^Page \d+/, '').trimStart() : message.text)" />
           <div v-else>{{ message.text }}</div>
         </div>
-        <ul v-if="activity.length" class="agent-activity" aria-label="Agent activity">
+        <ul v-if="activity.length" class="agent-activity" :aria-label="zh ? '助手任务进度' : 'Agent activity'">
           <li v-for="(event, index) in activity" :key="index">{{ event.label }}{{ event.status === 'running' ? '…' : event.status === 'completed' ? ' ✓' : '' }}</li>
         </ul>
         <div v-if="delta" class="agent-bubble agent-markdown" data-role="assistant" @click="clickMessage" v-html="renderAgentMarkdown(delta)" />
-        <p v-else-if="pending && !activity.length && !annotationPages.length && !activeReview" role="status">Waiting for MuseAgent…</p>
+        <p v-else-if="pending && !activity.length && !annotationPages.length && !activeReview" role="status">{{ zh ? '正在等待 MuseAgent 回复…' : 'Waiting for MuseAgent…' }}</p>
       </div>
 
       <PageProgress v-if="annotationPages.length" class="agent-page-progress" :pages="annotationPages"
-        operation="Annotation progress" running-label="Annotating" />
+        :operation="zh ? '标注进度' : 'Annotation progress'" :running-label="zh ? '标注中' : 'Annotating'" />
       <PageProgress v-if="standalone && activeReview" class="agent-page-progress" :pages="activeReview.pages"
-        operation="Review progress" running-label="Reviewing" />
+        :operation="zh ? '校订进度' : 'Review progress'" :running-label="zh ? '校订中' : 'Reviewing'" />
 
       <div v-if="preview || (!standalone && stale)" class="agent-chat-decisions">
         <template v-if="preview">
-          <button type="button" class="primary" :disabled="busy || deciding" @click="decide(true)">{{ mode === 'omr' ? 'Apply' : 'Apply to editor' }}</button>
-          <button type="button" class="secondary" :disabled="busy || deciding" @click="decide(false)">Revert</button>
+          <button type="button" class="primary" :disabled="busy || deciding" @click="decide(true)"><Check :size="16" />{{ zh ? '应用修改' : mode === 'omr' ? 'Apply' : 'Apply to editor' }}</button>
+          <button type="button" class="secondary" :disabled="busy || deciding" @click="decide(false)"><Undo2 :size="16" />{{ zh ? '撤销' : 'Revert' }}</button>
         </template>
         <button v-else type="button" class="secondary" :disabled="busy || deciding" @click="decide(false)">
-          Dismiss outdated suggestion
+          {{ zh ? '忽略已过期的建议' : 'Dismiss outdated suggestion' }}
         </button>
       </div>
       <slot name="review-actions" />
@@ -457,49 +477,50 @@ onBeforeUnmount(() => {
       <div v-show="customComposer" class="agent-chat-composer"><slot name="composer" /></div>
       <form v-if="!customComposer && state?.context_available !== false" class="agent-chat-form"
         @submit.prevent="operation === 'synthesize' ? synthesize(undefined, true) : send()">
-        <label v-if="operation === 'review'">Review scope
+        <label v-if="operation === 'review'">{{ zh ? '校订范围' : 'Review scope' }}
           <select v-model="scope">
-            <option value="project">Project (all pages by default)</option>
-            <option value="range">Page range</option>
-            <option value="page">Page {{ pageNumber }}</option>
+            <option value="project">{{ zh ? '整个项目' : 'Project (all pages)' }}</option>
+            <option value="range">{{ zh ? '指定页码' : 'Page range' }}</option>
+            <option value="page">{{ zh ? '第 ' + pageNumber + ' 页' : 'Page ' + pageNumber }}</option>
           </select>
         </label>
         <div v-if="scope === 'range' && operation === 'review'" class="agent-chat-range">
-          <label>From <input v-model.number="fromPage" type="number" min="1" :max="totalPages" required /></label>
-          <label>Through <input v-model.number="throughPage" type="number" min="1" :max="totalPages" required /></label>
+          <label>{{ zh ? '起始页' : 'From' }} <input v-model.number="fromPage" type="number" min="1" :max="totalPages" required /></label>
+          <label>{{ zh ? '结束页' : 'Through' }} <input v-model.number="throughPage" type="number" min="1" :max="totalPages" required /></label>
         </div>
         <div v-if="operation !== 'ask'" class="agent-chat-actions">
           <strong>{{ operationTitles[operation] }}</strong>
-          <button type="button" class="text-button" @click="setOperation('ask')">Back to chat</button>
+          <button type="button" class="text-button" @click="setOperation('ask')">{{ zh ? '返回对话' : 'Back to chat' }}</button>
         </div>
-        <p v-if="operation === 'synthesize'">Generate an expressive MIDI performance from the current score with INSPIRE and save it in My Library.</p>
+        <p v-if="operation === 'synthesize'">{{ zh ? '用 INSPIRE 为当前乐谱生成富有表现力的 MIDI 演奏，保存到我的曲库。' : 'Generate an expressive MIDI performance from the current score with INSPIRE and save it in My Library.' }}</p>
         <label v-if="operation === 'form'" class="agent-form-option">
-          <input v-model="annotateForm" type="checkbox" /> Modify score with annotations
+          <input v-model="annotateForm" type="checkbox" /> {{ zh ? '在乐谱中添加标注' : 'Modify score with annotations' }}
         </label>
         <textarea v-if="operation !== 'synthesize'" ref="composerInput" v-model="input" @keydown.enter="submitOnEnter"
           :rows="['review', 'form'].includes(operation) ? 5 : 3" :maxlength="messageLimit"
-          :aria-label="operation === 'review' ? 'Review instructions' : 'Message'" />
-        <p v-if="state && !state.available && operation !== 'synthesize'">Connect a model on the server to use MuseAgent.</p>
-        <p v-else-if="!validRange">Choose a range from 1 to {{ totalPages }}.</p>
-        <p v-else-if="projectScope && dirty">Save your edits before starting a project review.</p>
-        <p v-else-if="formEdits && (!revision || dirty || preview)">Save the score and resolve any Kern preview before adding form annotations.</p>
+          :placeholder="zh ? '给 MuseAgent 发送消息…' : 'Message MuseAgent…'"
+          :aria-label="operation === 'review' ? (zh ? '校订要求' : 'Review instructions') : (zh ? '消息' : 'Message')" />
+        <p v-if="state && !state.available && operation !== 'synthesize'">{{ zh ? '请先在服务器上连接模型，再使用 MuseAgent。' : 'Connect a model on the server to use MuseAgent.' }}</p>
+        <p v-else-if="!validRange">{{ zh ? '请选择 1 到 ' + totalPages + ' 页之间的范围。' : 'Choose a range from 1 to ' + totalPages + '.' }}</p>
+        <p v-else-if="projectScope && dirty">{{ zh ? '请先保存修改，再开始校订。' : 'Save your edits before starting a project review.' }}</p>
+        <p v-else-if="formEdits && (!revision || dirty || preview)">{{ zh ? '添加曲式标注前，请确认 Kern 更改并保存乐谱。' : 'Save the score and resolve any Kern preview before adding form annotations.' }}</p>
         <div v-if="operation === 'ask'" class="agent-chat-actions">
           <button v-if="!standalone && mode === 'reader'" type="button" class="text-button"
-            :disabled="!ready || busy || Boolean(preview)" @click="setOperation('edit')">Edit</button>
+            :disabled="!ready || busy || Boolean(preview)" @click="setOperation('edit')">{{ operationTitles.edit }}</button>
           <slot name="actions" />
           <button v-if="renderPerformance && state?.inspire_available" type="button" class="text-button"
-            :disabled="!canSynthesize" @click="setOperation('synthesize')">Synthesize</button>
+            :disabled="!canSynthesize" @click="setOperation('synthesize')">{{ operationTitles.synthesize }}</button>
           <button v-if="!standalone && mode === 'reader'" type="button" class="text-button"
-            :disabled="!ready || busy" @click="setOperation('form')">Form analysis</button>
+            :disabled="!ready || busy" @click="setOperation('form')">{{ operationTitles.form }}</button>
           <button v-if="!standalone && mode === 'omr'" type="button" class="text-button"
-            :disabled="!totalPages || busy" @click="openReview">Review pages</button>
+            :disabled="!totalPages || busy" @click="openReview">{{ operationTitles.review }}</button>
           <button v-if="retryRecognition" type="button" class="text-button"
-            :disabled="pending || busy" @click="recognize">Retry Transcoda</button>
+            :disabled="pending || busy" @click="recognize">{{ zh ? '重新识谱' : 'Retry Transcoda' }}</button>
         </div>
         <div class="agent-chat-actions agent-chat-send">
-          <button v-if="canStop" type="button" class="secondary" @click="stop">Stop</button>
-          <button v-if="operation === 'synthesize'" type="submit" class="primary" :disabled="!canSynthesize">Synthesize with INSPIRE</button>
-          <button v-else type="submit" class="primary" :disabled="!canSend"><Send :size="16" /> Send</button>
+          <button v-if="canStop" type="button" class="secondary" @click="stop"><Square :size="14" />{{ zh ? '停止' : 'Stop' }}</button>
+          <button v-if="operation === 'synthesize'" type="submit" class="primary" :disabled="!canSynthesize">{{ zh ? '用 INSPIRE 合成' : 'Synthesize with INSPIRE' }}</button>
+          <button v-else type="submit" class="primary" :disabled="!canSend"><Send :size="16" /> {{ zh ? '发送' : 'Send' }}</button>
         </div>
       </form>
     </section>
@@ -507,38 +528,81 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.agent-chat { background: var(--paper); display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
-.agent-chat-header, .agent-chat-picker { display: flex; align-items: center; justify-content: space-between; padding: .55rem .8rem; gap: .4rem; border-bottom: 1px solid var(--line); }
-.agent-chat-header h2 { font-size: 1rem; }
-.agent-chat-header p, .agent-chat-empty { color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
+.agent-chat {
+  --chat-inset: max(.8rem, (100% - 49rem) / 2);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.agent-chat-header, .agent-chat-picker {
+  display: flex; align-items: center; justify-content: space-between; padding: .65rem .8rem; gap: .32rem;
+  background: var(--paper); border-bottom: 1px solid var(--line);
+}
+.agent-chat-title { min-width: 0; }
+.agent-chat-header h2 { display: flex; align-items: center; gap: .4rem; font-size: 1rem; letter-spacing: -.025em; }
+.agent-chat-header h2 svg, .agent-chat-empty svg { color: var(--brand); }
+.agent-chat-header p { color: var(--muted); font-size: .79rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: .2rem; }
 .agent-chat-buttons { display: flex; flex-shrink: 0; }
-.agent-chat-picker select { flex: 1; min-width: 0; }
-.agent-chat-history { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: start; gap: .5rem; padding: .8rem; }
-.agent-chat-history > p, .agent-bubble { font-size: .88rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-width: min(100%, 76ch); }
-.agent-chat-history [data-role] { background: var(--pale); border-radius: 9px; padding: .5rem .65rem; }
+.agent-chat-picker { padding-block: .4rem; }
+.agent-chat-picker select { flex: 1; min-width: 0; font-size: .84rem; }
+.agent-chat-history {
+  flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; align-items: start; gap: 1rem; padding: 1.15rem var(--chat-inset);
+}
+.agent-chat-empty {
+  align-self: center; display: grid; justify-items: center; gap: .95rem; margin-block: auto;
+  font-size: 1.05rem; font-weight: 550; line-height: 1.5; text-align: center; text-wrap: balance;
+}
+.agent-chat-empty svg { box-sizing: content-box; padding: .95rem; border-radius: 20px; background: var(--pale); }
+.agent-chat-history > p, .agent-bubble { font-size: .91rem; line-height: 1.68; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+.agent-chat-history > p { color: var(--muted); }
 .agent-markdown { white-space: normal; }
 .agent-markdown :deep(p), .agent-markdown :deep(pre), .agent-markdown :deep(ul),
-.agent-markdown :deep(ol), .agent-markdown :deep(blockquote), .agent-markdown :deep(table) { margin: 0 0 .55rem; }
+.agent-markdown :deep(ol), .agent-markdown :deep(blockquote), .agent-markdown :deep(table) { margin: 0 0 .65rem; }
 .agent-markdown :deep(:last-child) { margin-bottom: 0; }
-.agent-markdown :deep(h1), .agent-markdown :deep(h2), .agent-markdown :deep(h3) { font-size: 1em; margin: .45rem 0 .2rem; }
-.agent-markdown :deep(a) { color: var(--brand); text-decoration: underline; }
+.agent-markdown :deep(h1), .agent-markdown :deep(h2), .agent-markdown :deep(h3) { font-size: 1.05em; margin: .55rem 0 .26rem; }
+.agent-markdown :deep(a) { color: var(--brand); text-decoration: underline; text-underline-offset: .15em; }
 .agent-markdown :deep(pre), .agent-markdown :deep(table) { display: block; max-width: 100%; overflow: auto; }
-.agent-markdown :deep(code) { background: #dce8fa; border-radius: 3px; padding: .08rem .2rem; }
-.agent-markdown :deep(pre code) { display: block; padding: .5rem; }
-.agent-markdown :deep(th), .agent-markdown :deep(td) { padding: .2rem .4rem; border: 1px solid var(--line); }
-.agent-markdown :deep(blockquote) { border-left: 3px solid var(--line); padding-left: .5rem; }
-.agent-chat-history [data-role="user"] { align-self: end; background: #f1eaf9; }
-.agent-activity { color: var(--muted); list-style: none; font-size: .8rem; margin: 0; padding: 0; }
-.agent-chat-composer, .agent-chat-form { flex: 0 1 auto; max-height: 73%; overflow: auto; border-top: 1px solid var(--line); }
-.agent-chat-form { display: grid; gap: .45rem; padding: .65rem; font-size: .83rem; }
-.agent-chat-form label, .agent-chat-actions { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
-.agent-chat-range { display: flex; flex-wrap: wrap; gap: .4rem .8rem; }
-.agent-chat-range input { width: 4rem; }
-.agent-chat-form textarea { width: 100%; max-height: 25dvh; resize: vertical; font: inherit; border: 1px solid var(--line); border-radius: 7px; padding: .45rem; }
+.agent-markdown :deep(code) { background: var(--surface); border-radius: 4px; padding: .08rem .23rem; font-size: .92em; }
+.agent-markdown :deep(pre code) { display: block; padding: .65rem; border-radius: 8px; min-width: max-content; }
+.agent-markdown :deep(table) { border-collapse: collapse; }
+.agent-markdown :deep(th) { background: var(--paper); }
+.agent-markdown :deep(th), .agent-markdown :deep(td) { padding: .32rem .5rem; border: 1px solid var(--line); }
+.agent-markdown :deep(blockquote) { border-left: 3px solid var(--accent); padding-left: .7rem; color: var(--muted); }
+.agent-chat-history [data-role="user"] {
+  align-self: end; max-width: 90%; border-radius: 15px 15px 4px 15px; padding: .66rem .93rem; background: var(--pale);
+}
+.agent-activity { color: var(--muted); list-style: none; font-size: .8rem; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.agent-chat-composer, .agent-chat-form { flex: 0 1 auto; max-height: 65%; overflow: auto; }
+.agent-chat-composer { border-top: 1px solid var(--line); background: var(--paper); }
+.agent-chat-form {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; margin: .65rem var(--chat-inset) 1rem; padding: .65rem .78rem;
+  background: var(--paper); border: 1px solid var(--line); border-radius: 16px; font-size: .85rem;
+  box-shadow: var(--shadow); transition: border-color .2s;
+}
+.agent-chat-form:focus-within { border-color: color-mix(in srgb, var(--accent) 70%, var(--line)); }
+.agent-chat-form p { color: var(--muted); font-size: .82rem; line-height: 1.5; }
+.agent-chat-form label, .agent-chat-actions, .agent-chat-range { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.agent-chat-actions:empty { display: none; }
+.agent-chat-range input { width: 4rem; padding: .3rem; background: var(--surface); color: inherit; border: 1px solid var(--line); border-radius: 6px; }
+.agent-chat-form textarea {
+  width: 100%; max-height: 25dvh; resize: vertical; font: inherit; font-size: .91rem; line-height: 1.6;
+  color: inherit; background: transparent; padding: .12rem; border: 0; outline: 0;
+}
+.agent-chat-form textarea::placeholder { color: var(--muted); }
 .agent-chat-form label { justify-content: space-between; }
 .agent-chat-form .agent-form-option { justify-content: flex-start; }
+.agent-chat-actions:not(.agent-chat-send) :deep(.text-button) { background: var(--pale); border-radius: 7px; padding: .24rem .45rem; font-size: .78rem; }
 .agent-chat-send { justify-content: flex-end; }
-.agent-chat-decisions { display: flex; flex-wrap: wrap; gap: .4rem; padding: .4rem .65rem; }
-.agent-page-progress { flex-shrink: 0; padding: .45rem .65rem; border-top: 1px solid var(--line); }
-.agent-chat-error { font-size: .82rem; color: #a33d35; padding: .4rem .65rem; }
+.agent-chat-send button { min-height: 33px; padding: .42rem .68rem; }
+.agent-chat-decisions { display: flex; flex-wrap: wrap; gap: .4rem; padding: .4rem var(--chat-inset); }
+.agent-page-progress { max-height: 20%; overflow: auto; padding: .45rem var(--chat-inset); border-top: 1px solid var(--line); }
+.agent-chat-error { font-size: .82rem; color: var(--danger); padding: .4rem var(--chat-inset); overflow-wrap: anywhere; max-height: 26%; overflow: auto; }
+@media (max-height: 630px) {
+  .agent-chat-form { gap: .32rem; margin-block: .42rem; padding: .4rem .55rem; }
+  .agent-chat-form textarea { max-height: 14dvh; }
+}
 </style>
