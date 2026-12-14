@@ -120,7 +120,7 @@ class Accounts:
     def require(self, request: Request):
         row = self.current(request)
         if row is None:
-            raise HTTPException(401, 'Sign in to use NotaDance.')
+            raise HTTPException(401, 'Sign in to use INSPIRE.')
         return row
 
     def owner(self, request: Request) -> str:

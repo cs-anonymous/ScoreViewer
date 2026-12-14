@@ -65,8 +65,7 @@ const stale = computed(() => props.ready && state.value?.suggestion && !props.pr
   (state.value.suggestion.base !== props.text || (state.value.suggestion.revision && state.value.suggestion.revision !== props.revision)))
 const projectScope = computed(() => operation.value === 'review')
 const currentReview = computed(() => props.review || activeReview.value)
-const reviewBlocksSend = computed(() => currentReview.value &&
-  (!currentReview.value.auto_apply || ['queued', 'running'].includes(currentReview.value.status)))
+const reviewBlocksSend = computed(() => currentReview.value?.blocks_new_review)
 const validRange = computed(() => !projectScope.value || scope.value !== 'range' || (
   Number.isInteger(fromPage.value) && Number.isInteger(throughPage.value) &&
   fromPage.value >= 1 && fromPage.value <= throughPage.value && throughPage.value <= props.totalPages
@@ -241,8 +240,10 @@ async function decide(accepted) {
   url.pathname += '/suggestion'
   const thread = state.value.id
   try {
-    if (accepted && props.preview?.id === review.id) await props.commitSuggestion?.(review)
-    await agentApi(url, { method: 'POST', data: { thread, id: review.id } })
+    if (accepted && props.preview?.id === review.id) await props.commitSuggestion?.(review, thread)
+    if (!accepted || props.mode !== 'omr') {
+      await agentApi(url, { method: 'POST', data: { thread, id: review.id } })
+    }
     if (!accepted) emit('decide', false)
     void readState()
   } catch (error) {
@@ -444,7 +445,7 @@ onBeforeUnmount(() => {
 
       <div v-if="preview || (!standalone && stale)" class="agent-chat-decisions">
         <template v-if="preview">
-          <button type="button" class="primary" :disabled="busy || deciding" @click="decide(true)">Apply to editor</button>
+          <button type="button" class="primary" :disabled="busy || deciding" @click="decide(true)">{{ mode === 'omr' ? 'Apply' : 'Apply to editor' }}</button>
           <button type="button" class="secondary" :disabled="busy || deciding" @click="decide(false)">Revert</button>
         </template>
         <button v-else type="button" class="secondary" :disabled="busy || deciding" @click="decide(false)">

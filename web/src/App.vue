@@ -6,6 +6,7 @@ import {
 } from '@lucide/vue'
 import LibraryPage from './LibraryPage.vue'
 import OmrPage from './OmrPage.vue'
+import KernRhythmIssues from './KernRhythmIssues.vue'
 import PlaybackControls from './PlaybackControls.vue'
 import AccountPage from './AccountPage.vue'
 import AssistantChat from './AssistantChat.vue'
@@ -15,6 +16,7 @@ import VersionHistory from './VersionHistory.vue'
 import { kernChanges, sourceHash } from './kernReview.js'
 import BrandLink from './BrandLink.vue'
 import HomePage from './HomePage.vue'
+import HomeLanguage from './HomeLanguage.vue'
 import PanelSettings from './PanelSettings.vue'
 import SettingsDropdown from './SettingsDropdown.vue'
 import TreeList from './TreeList.vue'
@@ -65,6 +67,20 @@ const scores = ref([])
 const tabs = ref([])
 const activeKey = ref(null)
 const route = ref(location.pathname)
+const language = ref(localStorage.getItem('inspire-language') === 'en' ? 'en' : 'zh')
+const localized = computed(() => language.value === 'zh' ? {
+  home: 'INSPIRE 首页', navigation: '工作区导航', reader: '读谱', library: '曲库', agent: '助手', omr: '识谱',
+  account: '账户设置',
+} : {
+  home: 'INSPIRE home', navigation: 'Main navigation', reader: 'Reader', library: 'Library', agent: 'Agent', omr: 'OMR',
+  account: 'Account settings',
+})
+watch(language, selected => {
+  localStorage.setItem('inspire-language', selected)
+  document.documentElement.lang = selected === 'zh' ? 'zh-CN' : 'en'
+  document.title = selected === 'zh' ? 'INSPIRE · 从乐谱到有表现力的演奏'
+    : 'INSPIRE — From score to expressive performance'
+})
 let routeLocation = location.pathname + location.search
 const homeSessionProblem = ref('')
 const sessionLoading = ref(true)
@@ -84,6 +100,7 @@ const focus = ref(false)
 const feedback = ref('')
 const problem = ref('')
 const renderProblem = ref('')
+const rhythmIssues = ref([])
 const rendered = ref(false)
 const page = ref(0)
 const pages = ref(0)
@@ -595,11 +612,23 @@ function toggleSource(show = !kernPane.value) {
   setReader({ showSource: show })
 }
 
+function locateRhythmIssue(line) {
+  if (!kernPane.value) toggleSource(true)
+  bridge()?.goToSourceLine(line)
+}
+
 function openAnnotations() {
   if (!current.value || current.value.agentPreview) return
   current.value.agentSource = false
   if (preferences.value.showSource) setReader({ showSource: false })
   annotationsOpen.value = true
+}
+
+async function revealKernSource(line) {
+  if (!Number.isInteger(line) || line < 1 || !current.value || melodyRoute.value) return
+  if (!kernPane.value) toggleSource(true)
+  await nextTick()
+  bridge()?.goToSourceLine(line)
 }
 
 function openAnnotationChat() {
@@ -781,6 +810,7 @@ function renderAgentText(tab, source) {
   resetPlayback()
   rendered.value = false
   renderProblem.value = ''
+  rhythmIssues.value = []
   const viewer = bridge()
   applyPreferences()
   const text = viewer.open(source)
@@ -903,6 +933,7 @@ function activate(tab, showMelody = false, keepWorkspace = false) {
   clearRecordings()
   resetPlayback()
   renderProblem.value = ''
+  rhythmIssues.value = []
   rendered.value = false
   page.value = 0
   pages.value = 0
@@ -1191,17 +1222,24 @@ function receive(event) {
       break
     case 'scoreviewer:change':
       if (syncText()) {
+        rhythmIssues.value = []
         performanceRequest?.abort()
         performance.value = null
         performanceLoading.value = false
         resetPlayback()
       }
       break
+    case 'scoreviewer:rhythm':
+      rhythmIssues.value = event.data.issues
+      break
     case 'scoreviewer:annotation-pick':
       annotationEditor.value?.pick(event.data.ids, event.data.toggle)
       break
     case 'scoreviewer:annotation-group':
       annotationEditor.value?.selectGroup(event.data.id)
+      break
+    case 'scoreviewer:source-line':
+      void revealKernSource(event.data.line)
       break
     case 'scoreviewer:save':
       if (!melodyRoute.value) void save()
@@ -1266,6 +1304,7 @@ function receive(event) {
       rendered.value = false
       audio.pause()
       renderProblem.value = event.data.message
+      rhythmIssues.value = []
       break
   }
 }
@@ -1313,6 +1352,9 @@ onMounted(async () => {
   addEventListener('pagehide', saveReaderWorkspace)
   document.addEventListener('visibilitychange', flushReaderWorkspace)
   document.addEventListener('fullscreenchange', fullscreenChanged)
+  document.documentElement.lang = language.value === 'zh' ? 'zh-CN' : 'en'
+  document.title = language.value === 'zh' ? 'INSPIRE · 从乐谱到有表现力的演奏'
+    : 'INSPIRE — From score to expressive performance'
   try { await refreshAccount() }
   catch (error) { homeSessionProblem.value = error.message }
   sessionLoading.value = false
@@ -1342,21 +1384,22 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <HomePage v-if="!account" :change-session="homeSession" :checking="sessionLoading"
-    :session-problem="homeSessionProblem" @home="goHome" />
+  <HomePage v-if="!account" :change-session="homeSession" :checking="sessionLoading" :language="language"
+    :session-problem="homeSessionProblem" @home="goHome" @update:language="language = $event" />
 
   <div v-if="account" ref="workspace" class="app" :class="{ 'focus-mode': focus && reader && current, 'reader-app': reader, 'agent-app': agentRoute }">
     <header class="site-header app-header">
       <div class="header-navigation">
-      <BrandLink @click.exact.prevent="goHome" />
-      <nav aria-label="Main navigation">
-        <a href="/reader" :aria-current="reader ? 'page' : undefined" @click.prevent="navigate('/reader')"><BookOpen :size="17" /> Reader</a>
-        <a href="/library" :aria-current="route === '/library' ? 'page' : undefined" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> Library</a>
-        <a href="/agent" :aria-current="agentRoute ? 'page' : undefined" @click.prevent="navigate('/agent')"><MessageCircle :size="17" /> Agent</a>
-        <a href="/omr" :aria-current="omrRoute ? 'page' : undefined" @click.prevent="navigate('/omr')"><ScanLine :size="17" /> OMR</a>
+      <BrandLink :label="localized.home" @click.exact.prevent="goHome" />
+      <nav :aria-label="localized.navigation">
+        <a href="/reader" :aria-current="reader ? 'page' : undefined" @click.prevent="navigate('/reader')"><BookOpen :size="17" /> {{ localized.reader }}</a>
+        <a href="/library" :aria-current="route === '/library' ? 'page' : undefined" @click.prevent="navigate('/library')"><LibraryBig :size="17" /> {{ localized.library }}</a>
+        <a href="/agent" :aria-current="agentRoute ? 'page' : undefined" @click.prevent="navigate('/agent')"><MessageCircle :size="17" /> {{ localized.agent }}</a>
+        <a href="/omr" :aria-current="omrRoute ? 'page' : undefined" @click.prevent="navigate('/omr')"><ScanLine :size="17" /> {{ localized.omr }}</a>
       </nav>
       </div>
       <div class="top-actions">
+        <HomeLanguage :language="language" @change="language = $event" />
         <button v-if="!agentRoute" type="button" class="icon-button" aria-label="MuseAgent" title="MuseAgent"
           :aria-pressed="assistantOpen" @click="toggleAssistant()"><MessageCircle :size="18" /></button>
         <button v-if="reader" type="button" class="icon-button view-toggle" :aria-pressed="melodyRoute"
@@ -1393,8 +1436,8 @@ onBeforeUnmount(() => {
             <button v-if="current && settingsSection === 'reader'" class="text-button" type="button" @click="close(); editTags()">Edit score tags</button>
           </template>
         </SettingsDropdown>
-        <a class="icon-button" href="/account" aria-label="Account settings" :aria-current="accountRoute ? 'page' : undefined"
-          title="Account settings" @click.prevent="navigate('/account')"><UserRound :size="19" /></a>
+        <a class="icon-button" href="/account" :aria-label="localized.account" :aria-current="accountRoute ? 'page' : undefined"
+          :title="localized.account" @click.prevent="navigate('/account')"><UserRound :size="19" /></a>
       </div>
       <input ref="filePicker" type="file" hidden accept=".krn,.kern,.hum,.thum" @change="importFile" />
     </header>
@@ -1407,8 +1450,8 @@ onBeforeUnmount(() => {
     <div class="workspace-grid" :class="{ 'assistant-layout': !agentRoute && assistantOpen, 'assistant-expanded': !agentRoute && assistantExpanded, 'assistant-resizing': assistantDragging }"
       :style="{ '--assistant-width': assistantWidth + '%' }">
     <div class="workspace-content">
-    <HomePage v-if="route === '/'" :user="account" :change-session="homeSession"
-      @enter="navigate('/reader')" />
+    <HomePage v-if="route === '/'" :user="account" :change-session="homeSession" :language="language"
+      @enter="navigate('/reader')" @update:language="language = $event" />
 
     <AgentPage v-if="agentRoute" :thread-id="agentThreadId" :scores="scores"
       @select="selectAgentThread" @workspace="openAgentWorkspace" @open-score="openOmrScore" />
@@ -1443,6 +1486,7 @@ onBeforeUnmount(() => {
         <span>{{ audio.state.error || renderProblem }}</span>
         <button v-if="!melodyRoute && renderProblem && !kernPane" class="text-button" type="button" @click="toggleSource(true)">Open source</button>
       </div>
+      <KernRhythmIssues v-if="current && !melodyRoute" :issues="rhythmIssues" @locate="locateRhythmIssue" />
 
         <ReaderAnnotations v-if="current && !melodyRoute" :key="current.key" ref="annotationEditor"
           :score="current" :viewer="ready ? bridge() : null" :rendered="rendered" :current-page="page"

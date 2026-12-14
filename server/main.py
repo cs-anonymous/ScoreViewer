@@ -263,7 +263,7 @@ async def lifespan(app: FastAPI):
         await omr.close()
 
 
-app = FastAPI(title='NotaDance', lifespan=lifespan)
+app = FastAPI(title='INSPIRE', lifespan=lifespan)
 app.include_router(accounts.router)
 app.include_router(omr.router)
 
@@ -295,7 +295,7 @@ async def account_api_requests(request: Request, call_next):
         if fetch_site in {'cross-site', 'same-site'} or (
             origin and origin != expected_origin and fetch_site != 'same-origin'
         ):
-            return JSONResponse({'detail': 'Open NotaDance to make this change.'}, status_code=403)
+            return JSONResponse({'detail': 'Open INSPIRE to make this change.'}, status_code=403)
     response = await call_next(request)
     response.headers['Cache-Control'] = 'private, no-store'
     return response

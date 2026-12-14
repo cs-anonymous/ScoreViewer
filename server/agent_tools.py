@@ -1,4 +1,4 @@
-"""In-process MCP actions bound to already-authorized NotaDance resources."""
+"""In-process MCP actions bound to already-authorized INSPIRE resources."""
 
 import asyncio
 from typing import Literal
@@ -23,12 +23,12 @@ class ToolResult(BaseModel):
 async def start_mcp_job(tool: Literal['transcoda', 'inspire'], start, emit):
     """Call the one tool selected by the user's explicit action."""
     label = {'transcoda': 'Transcoda recognition', 'inspire': 'INSPIRE synthesis'}[tool]
-    server = MCPServer('NotaDance')
+    server = MCPServer('INSPIRE')
     emit('tool', label=label, status='running')
 
     @server.tool(name=tool)
     async def queue() -> ToolResult:
-        """Queue this action for the resource confirmed in NotaDance."""
+        """Queue this action for the resource confirmed in INSPIRE."""
         try:
             return ToolResult(job=ToolJob.model_validate(await asyncio.to_thread(start)))
         except HTTPException as exc:

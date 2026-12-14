@@ -1,6 +1,10 @@
-# NotaDance
+# INSPIRE
 
-NotaDance serves a Vue score library and the Verovio Humdrum Viewer editor from one FastAPI application. The original VHV editing commands remain available inside the editor at `/vhv/`.
+**INtegrated Score-to-Performance InterpRetation for Expressive Piano Rendering**
+
+*From score to expressive performance.*
+
+INSPIRE is a workspace for reading and annotating piano scores, converting sheet music scans, and generating expressive MIDI performances. It serves a Vue score library and the Verovio Humdrum Viewer editor from one FastAPI application. The original VHV editing commands remain available inside the editor at `/vhv/`.
 
 ## Run locally
 
@@ -15,9 +19,9 @@ npm --prefix web run build
 python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 ```
 
-Open [NotaDance on port 8765](http://127.0.0.1:8765). For an SSH workspace, forward that port in VS Code. The build requires Node.js 20.19+ or 22.12+.
+Open [INSPIRE on port 8765](http://127.0.0.1:8765). For an SSH workspace, forward that port in VS Code. The build requires Node.js 20.19+ or 22.12+.
 
-Built-in examples include a compact Transcoda score. Open it from the library or import a local `.krn` file. Reader's **Compact Kern notation** uses Transcoda's chord-duration shorthand and empty **kern** cells for null tokens. Editing preserves the Humdrum headers, spines, expression markings, and line numbers. NotaDance expands the shorthand when rendering or saving standard Humdrum. The editor also reads page breaks and page geometry from `!!!KERN-LAYOUT:` reference records.
+Built-in examples include a compact Transcoda score. Open it from the library or import a local `.krn` file. Reader's **Compact Kern notation** uses Transcoda's chord-duration shorthand and empty **kern** cells for null tokens. Editing preserves the Humdrum headers, spines, expression markings, and line numbers. INSPIRE expands the shorthand when rendering or saving standard Humdrum. The editor also reads page breaks and page geometry from `!!!KERN-LAYOUT:` reference records.
 
 The reader opens scores in tabs and restores their position when switching back. It starts in vertical scroll mode and fits one page per row to the available width. Change **Pages per row** in **Reader settings** to show up to four pages side by side. Pinch on a touch screen or use a trackpad pinch or Ctrl/Command-scroll over the score to zoom. In horizontal paging mode, swipe right to advance or left to go back.
 
@@ -61,7 +65,7 @@ Open [OMR](http://127.0.0.1:8765/omr) to upload a PDF, PNG, JPEG, or WebP. Each 
 
 The server stores originals, page previews, recognition results, and corrections in `data/omr/`. Files may be up to 50 MiB, with up to 100 pages per PDF. Install Poppler (`pdfinfo` and `pdftoppm`) for PDF uploads. Each pending page starts its own Transcoda process, and each INSPIRE synthesis runs independently. Neither task type has an application concurrency cap.
 
-Set up the [Transcoda V2.1 inference environment](https://github.com/btrkeks/transcoda#quickstart) in an adjacent `transcoda` checkout. NotaDance runs recognition locally using that checkout's `.venv` when available. The worker uses CPU by default and can be configured with:
+Set up the [Transcoda V2.1 inference environment](https://github.com/btrkeks/transcoda#quickstart) in an adjacent `transcoda` checkout. INSPIRE runs recognition locally using that checkout's `.venv` when available. The worker uses CPU by default and can be configured with:
 
 | Environment variable | Purpose |
 | --- | --- |
@@ -79,7 +83,7 @@ The published Transcoda weights are licensed under [CC BY-NC 4.0](https://huggin
 
 Proposed changes appear in the editor and rendered score as each page finishes, with green added lines and red deleted lines. **Apply to project** saves the reviewed pages in one transaction. Draft edits stay available while switching pages. **Save all drafts** saves them together. The export dialog accepts a range of recognized pages, even while recognition is still running.
 
-Set `SCOREVIEWER_OMR_AI_MODEL` to a model that supports streaming, function tools, and image input over the Responses API. Put `SCOREVIEWER_OMR_AI_KEY` in the project root’s server-side `.env` for an authenticated provider. The default API base URL is `https://api.openai.com/v1`. Set `SCOREVIEWER_OMR_AI_URL` to use a different OpenAI-compatible API. MuseAgent runs on the NotaDance server through Pydantic AI. For model requests the server resizes the original page preview to a maximum long edge of 1920 pixels and compresses it, keeping the uploaded source and Transcoda input at their original resolution.
+Set `SCOREVIEWER_OMR_AI_MODEL` to a model that supports streaming, function tools, and image input over the Responses API. Put `SCOREVIEWER_OMR_AI_KEY` in the project root’s server-side `.env` for an authenticated provider. The default API base URL is `https://api.openai.com/v1`. Set `SCOREVIEWER_OMR_AI_URL` to use a different OpenAI-compatible API. MuseAgent runs on the INSPIRE server through Pydantic AI. For model requests the server resizes the original page preview to a maximum long edge of 1920 pixels and compresses it, keeping the uploaded source and Transcoda input at their original resolution.
 
 ### MuseAgent and INSPIRE
 

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 
 const props = defineProps({
   changeSession: { type: Function, required: true },
+  copy: { type: Object, default: null },
 })
 
 const registering = ref(false)
@@ -20,7 +21,7 @@ async function authenticate() {
       password: password.value,
     })
   } catch (error) {
-    problem.value = error.message
+    problem.value = props.copy?.authErrors[error.message] || props.copy?.authError || error.message
   } finally {
     working.value = false
   }
@@ -35,17 +36,17 @@ function changeMode() {
 
 <template>
   <form class="sign-in-form" @submit.prevent="authenticate">
-    <label>Username
+    <label><span>{{ copy?.username || 'Username' }}</span>
       <input v-model="username" required minlength="3" maxlength="40" autocomplete="username" autocapitalize="none"
-        :spellcheck="false" :disabled="working" />
+        :spellcheck="false" :disabled="working" :aria-description="copy?.usernamePattern" />
     </label>
-    <label>Password
+    <label><span>{{ copy?.password || 'Password' }}</span>
       <input v-model="password" type="password" required :minlength="registering ? 8 : 1" maxlength="128"
         :autocomplete="registering ? 'new-password' : 'current-password'" :disabled="working" />
     </label>
     <p v-if="problem" role="alert">{{ problem }}</p>
-    <button class="primary" type="submit" :disabled="working">{{ registering ? 'Register' : 'Sign in' }}</button>
-    <button class="text-button" type="button" :disabled="working" @click="changeMode">{{ registering ? 'Back to sign in' : 'Create account' }}</button>
+    <button class="primary" type="submit" :disabled="working">{{ registering ? (copy?.register || 'Register') : (copy?.signIn || 'Sign in') }}</button>
+    <button class="text-button" type="button" :disabled="working" @click="changeMode">{{ registering ? (copy?.back || 'Back to sign in') : (copy?.create || 'Create account') }}</button>
   </form>
 </template>
 

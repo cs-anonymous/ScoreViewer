@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 from openai import AsyncOpenAI
 import httpx2 as httpx
 from pydantic_ai import ModelRetry, exceptions
-from pydantic_ai.messages import CompactionPart, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import CompactionPart, ModelResponse, RetryPromptPart, TextPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .agent_model import run_agent
@@ -178,3 +178,31 @@ class MuseAgentModelTests(IsolatedAsyncioTestCase):
         self.assertIn('4d', content[0])
         self.assertEqual(json.loads(content[1].split('\n', 1)[1]), [group])
         self.assertEqual(model.call_args.kwargs['output_tool'], 'propose_kern')
+
+    async def test_kern_proposal_retries_with_rhythm_diagnostics(self):
+        base = '**kern\t**kern\n=7\t=7\n8c\t8e\n8d\t8f\n=\t=\n*-\t*-\n'
+        bad = base.replace('8c\t', '16c\t')
+        fixed = base.replace('8c\t', '8g\t')
+        feedback = []
+        calls = 0
+
+        async def stream(messages, info):
+            nonlocal calls
+            calls += 1
+            retries = [part.content for message in messages for part in message.parts
+                       if isinstance(part, (RetryPromptPart, ToolReturnPart)) and 'Line 4' in str(part.content)]
+            feedback.extend(retries)
+            yield {0: DeltaToolCall('propose_kern', json.dumps({
+                'message': 'Corrected pitch', 'kern': fixed if retries else bad,
+            }), tool_call_id=f'proposal-{calls}')}
+
+        with (patch('server.agent_model.available', return_value=True),
+              patch.dict('os.environ', {'SCOREVIEWER_OMR_AI_MODEL': 'test'}),
+              patch('server.agent_model.OpenAIResponsesModel', return_value=FunctionModel(stream_function=stream))):
+            reply = await propose_kern(None, 0, base, AssistantRequest(question='Correct the pitch.', kern=base))
+
+        self.assertEqual(reply.kern, fixed)
+        self.assertEqual(len(feedback), 1)
+        self.assertIn('Line 4', feedback[0])
+        self.assertIn('Line 5', feedback[0])
+        self.assertIn('1/16', feedback[0])

@@ -6,6 +6,7 @@ import {
 } from '@lucide/vue'
 import { OMR_HISTORY_OPTIONS as historyOptions } from './panelSettings.js'
 import AssistantChat from './AssistantChat.vue'
+import KernRhythmIssues from './KernRhythmIssues.vue'
 import PageProgress from './PageProgress.vue'
 import PlaybackSpeed from './PlaybackSpeed.vue'
 import PlaybackTimeline from './PlaybackTimeline.vue'
@@ -37,6 +38,7 @@ const reviewed = ref(false)
 const saved = ref('')
 const previewReady = ref(false)
 const renderError = ref('')
+const rhythmIssues = ref([])
 const renderable = ref(false)
 const originalExpanded = ref(false)
 const sourceImageError = ref(false)
@@ -83,15 +85,24 @@ const projectReview = computed(() => task.value?.project_review)
 const projectActive = computed(() => ['queued', 'running'].includes(projectReview.value?.status))
 const projectPages = computed(() => new Map(projectReview.value?.pages.map(item => [item.number, item])))
 const projectPage = computed(() => projectPages.value.get(selectedPage.value))
-const projectDone = computed(() => projectReview.value?.pages.filter(item => ['changed', 'unchanged'].includes(item.status)).length ?? 0)
+const projectChanges = computed(() => projectReview.value?.pages.filter(item => item.status === 'changed').length ?? 0)
 const projectPaused = computed(() => ['failed', 'stopped'].includes(projectReview.value?.status))
 const legacyReview = computed(() => projectReview.value && !projectReview.value.auto_apply)
-const canApplyReview = computed(() => projectDone.value > 0 && !projectActive.value && !projectDirty.value && !pendingAction.value)
+const canApplyReview = computed(() => projectChanges.value > 0 && !projectActive.value && !projectDirty.value && !pendingAction.value)
 const projectFailure = computed(() => projectPage.value?.status === 'failed' ? projectPage.value :
   projectReview.value?.pages.find(item => item.status === 'failed'))
-const proofreadingNote = computed(() => projectPage.value?.message || agentPreview.value?.message ||
-  drafts.value.get(selectedPage.value)?.proofreading_note || page.value?.proofreading_note)
-const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Review complete', unchanged: 'No changes', failed: 'Review needs attention', stopped: 'Review stopped' }
+const reviewNotes = computed(() => page.value?.review_notes ?? [])
+const savedProofreadingNote = computed(() => {
+  const note = page.value?.proofreading_note
+  return reviewNotes.value.includes(note) ? '' : note
+})
+const pendingProofreadingNote = computed(() => {
+  const projectNote = legacyReview.value && projectPage.value?.message
+  const note = projectNote || agentPreview.value?.message || drafts.value.get(selectedPage.value)?.proofreading_note
+  return reviewNotes.value.includes(note) ? '' : note
+})
+const projectPageLabels = { queued: 'Waiting for review', running: 'Reviewing', changed: 'Awaiting verification', unchanged: 'No changes',
+  applied: 'Review applied', reverted: 'Review reverted', failed: 'Review needs attention', stopped: 'Review stopped' }
 const dirty = computed(() => text.value !== baseline.value)
 const kernSaveStatus = computed(() => (agentPreview.value?.editorText ?? text.value) !== baseline.value
   ? 'Unsaved changes' : page.value?.text ? 'Saved' : '')
@@ -219,6 +230,7 @@ function resetPage() {
   loadingPage.value = false
   renderable.value = false
   renderError.value = ''
+  rhythmIssues.value = []
   pageProblem.value = ''
 }
 
@@ -444,7 +456,11 @@ function receive(event) {
       resetPagePlayback()
       syncSource()
       renderable.value = false
+      rhythmIssues.value = []
       saved.value = ''
+      break
+    case 'scoreviewer:rhythm':
+      rhythmIssues.value = event.data.issues
       break
     case 'scoreviewer:rendered':
       renderable.value = Boolean(event.data.pages > 0 && text.value.trim())
@@ -457,11 +473,17 @@ function receive(event) {
       resetPagePlayback()
       renderable.value = false
       renderError.value = event.data.message
+      rhythmIssues.value = []
       break
     case 'scoreviewer:save':
       void savePage(false)
       break
   }
+}
+
+function locateRhythmIssue(line) {
+  if (!kernWidth.value) kernWidth.value = defaultKernWidth
+  editor.value?.contentWindow?.ScoreViewer?.goToSourceLine(line)
 }
 
 async function savePage(markReviewed) {
@@ -546,14 +568,39 @@ function previewAgentDraft(review) {
   const viewer = editor.value.contentWindow.ScoreViewer
   resetPagePlayback()
   renderable.value = false
+  if (!kernWidth.value) kernWidth.value = defaultKernWidth
   agentPreview.value = { ...review, editorText: viewer.open(review.kern) }
   viewer.showReview(kernChanges(review.base, review.kern))
 }
 
 function showProjectSuggestion() {
   const suggestion = page.value?.project_suggestion
-  if (!suggestion || suggestion.revision !== page.value.revision || dirty.value) return
-  previewAgentDraft({ ...suggestion, project: true })
+  if (!suggestion || suggestion.revision !== page.value.revision || dirty.value || agentPreview.value) return
+  const viewer = editor.value?.contentWindow?.ScoreViewer
+  if (viewer) previewAgentDraft({ ...suggestion, base: viewer.normalizeSource(suggestion.base), project: true })
+}
+
+async function decideProjectPage(accepted) {
+  const review = agentPreview.value
+  if (!review?.project || pendingAction.value) return
+  const url = taskUrl.value
+  const params = new URLSearchParams({ review: review.id, accepted })
+  pendingAction.value = 'project'
+  projectProblem.value = ''
+  try {
+    const result = await request(url + '/review/pages/' + selectedPage.value + '?' + params, { method: 'POST' })
+    if (url !== taskUrl.value) return
+    task.value = result
+    resetPage()
+    await getPage()
+    if (accepted) saved.value = 'Review applied'
+    schedulePoll()
+  } catch (error) {
+    if (url === taskUrl.value) projectProblem.value = error.message
+  } finally {
+    pendingAction.value = null
+    showProjectSuggestion()
+  }
 }
 
 async function updateProject(action) {
@@ -599,18 +646,15 @@ function decideAgentDraft(accept) {
   rememberDraft(accept ? review.message : undefined)
 }
 
-async function commitPageSuggestion(review) {
+async function commitPageSuggestion(review, thread) {
   const savingPage = page.value
   if (!savingPage || agentPreview.value?.id !== review.id || pendingAction.value) {
     throw new Error('This suggestion is no longer open.')
   }
   pendingAction.value = 'apply'
-  const url = pageUrl.value
+  const url = pageUrl.value + '/chat/suggestion'
   try {
-    const result = await request(url, json('PUT', {
-      text: review.kern, base: review.base, action: 'apply', revision: savingPage.revision,
-      proofreading_note: review.message,
-    }))
+    const result = await request(url, json('POST', { id: review.id, thread, accepted: true }))
     if (page.value !== savingPage) return
     page.value = result
     agentPreview.value = null
@@ -620,15 +664,15 @@ async function commitPageSuggestion(review) {
     if (summary.value) summary.value.reviewed = result.reviewed
     renderCurrent()
     saved.value = 'Suggestion applied and saved to history'
-    void refresh(true)
   } finally {
     pendingAction.value = null
   }
+  void refresh(true)
 }
 
 async function restoreProjectVersion(version, head) {
   syncSource()
-  if (projectDirty.value || agentPreview.value || legacyReview.value || projectActive.value || running.value || pendingAction.value) {
+  if (projectDirty.value || agentPreview.value || projectReview.value?.blocks_new_review || running.value || pendingAction.value) {
     throw new Error('Save your drafts and resolve the open review before restoring.')
   }
   pendingAction.value = 'restore'
@@ -802,7 +846,7 @@ onBeforeUnmount(() => {
         <div class="omr-tools">
           <button type="button" class="secondary" @click="versionHistory?.open()"><History :size="16" /> History</button>
           <a class="secondary omr-download" :href="taskUrl + '/source'" download><Download :size="16" /> Original file</a>
-          <button v-if="task.assistant_available && !projectReview" type="button" class="secondary"
+          <button v-if="task.assistant_available && !projectReview?.blocks_new_review" type="button" class="secondary"
             :disabled="Boolean(pendingAction) || !task.ready_pages" @click="assistant?.openReview()">Review pages</button>
           <button v-if="projectDirty" type="button" class="primary" :disabled="Boolean(pendingAction)"
             @click="saveAllDrafts">Save all drafts</button>
@@ -831,8 +875,8 @@ onBeforeUnmount(() => {
         <div class="omr-tools">
           <button v-if="projectPaused" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('retry')">Resume review</button>
           <button v-if="projectActive" type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('stop')">Stop review</button>
-          <button v-else type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('discard')">{{ legacyReview ? 'Discard review' : 'Dismiss progress' }}</button>
-          <button v-if="legacyReview" type="button" class="primary" :disabled="!canApplyReview" @click="updateProject('apply')">
+          <button v-else type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="updateProject('discard')">{{ legacyReview && projectChanges ? 'Discard review' : 'Dismiss progress' }}</button>
+          <button v-if="legacyReview && projectChanges" type="button" class="primary" :disabled="!canApplyReview" @click="updateProject('apply')">
             {{ projectPaused ? 'Apply completed pages and end review' : 'Apply to project' }}
           </button>
         </div>
@@ -852,9 +896,14 @@ onBeforeUnmount(() => {
           <button type="button" class="icon-button" title="Next page" aria-label="Next page" :disabled="selectedPage === task.total_pages || Boolean(pendingAction)" @click="selectPage(selectedPage + 1)"><ChevronRight :size="18" /></button>
         </nav>
 
-        <section v-if="proofreadingNote" class="omr-review-note omr-page-note" aria-label="Page proofreading notes">
-          <strong>第 {{ selectedPage }} 页{{ projectPage?.status === 'failed' ? ' · 校订失败' : ' · 校订说明' }}</strong>
-          <p :role="projectPage?.status === 'failed' ? 'alert' : undefined">{{ proofreadingNote }}</p>
+        <section v-if="reviewNotes.length || savedProofreadingNote || pendingProofreadingNote"
+          class="omr-review-note omr-page-note" aria-label="Page proofreading notes">
+          <strong>第 {{ selectedPage }} 页 · 校订说明</strong>
+          <ol v-if="reviewNotes.length">
+            <li v-for="(note, index) in reviewNotes" :key="index">{{ note }}</li>
+          </ol>
+          <p v-if="savedProofreadingNote">{{ savedProofreadingNote }}</p>
+          <p v-if="pendingProofreadingNote" :role="projectPage?.status === 'failed' ? 'alert' : undefined">{{ pendingProofreadingNote }}</p>
         </section>
 
         <div class="omr-comparison">
@@ -883,6 +932,10 @@ onBeforeUnmount(() => {
                   :disabled="!reviewable || (reviewed && !dirty) || Boolean(pendingAction || agentPreview)" @click="savePage(true)"><Check :size="17" /></button>
               </div>
               <div class="omr-render-actions">
+                <template v-if="agentPreview?.project">
+                  <button type="button" class="primary" :disabled="Boolean(pendingAction)" @click="decideProjectPage(true)">Apply</button>
+                  <button type="button" class="secondary" :disabled="Boolean(pendingAction)" @click="decideProjectPage(false)">Revert</button>
+                </template>
                 <button type="button" class="icon-button" :title="kernSaveStatus ? 'Kern editor · ' + kernSaveStatus : 'Kern editor'"
                   aria-label="Kern editor" :aria-description="kernSaveStatus || undefined" :aria-pressed="Boolean(kernWidth)"
                   @click="kernWidth = kernWidth ? 0 : defaultKernWidth"><CodeXml :size="16" />
@@ -905,6 +958,7 @@ onBeforeUnmount(() => {
               Recognition stopped before the end of this page. Check it against the original.
             </p>
             <p v-if="renderError" class="omr-pane-notice" role="alert">{{ renderError }}</p>
+            <KernRhythmIssues :issues="rhythmIssues" @locate="locateRhythmIssue" />
             <p v-if="audio.state.loading" class="omr-pane-notice" role="status">Preparing page audio…</p>
             <p v-if="audio.state.error" class="omr-pane-notice" role="alert">{{ audio.state.error }}</p>
             <div ref="resultPane" class="omr-pane-body omr-result">
@@ -932,7 +986,7 @@ onBeforeUnmount(() => {
       </template>
 
       <VersionHistory ref="versionHistory" :key="taskId" :endpoint="taskUrl + '/history'" :title="projectTitle(task)" paged
-          :restore="restoreProjectVersion" :restore-disabled="projectDirty || Boolean(pendingAction || legacyReview || projectActive || agentPreview) || running"
+          :restore="restoreProjectVersion" :restore-disabled="projectDirty || Boolean(pendingAction || projectReview?.blocks_new_review || agentPreview) || running"
         empty-message="History appears after recognition or the first saved correction." />
 
       <dialog ref="exportDialog" aria-labelledby="omr-export-heading">
@@ -1011,7 +1065,10 @@ onBeforeUnmount(() => {
 .omr-project-review p { margin: .18rem 0 0; }
 .omr-review-note { padding: .4rem .65rem; background: var(--pale); color: var(--muted); font-size: .78rem; }
 .omr-page-note { border-radius: 8px; overflow-wrap: anywhere; }
-.omr-page-note p { margin-top: .25rem; white-space: pre-wrap; }
+.omr-page-note ol { margin: .25rem 0 0; padding-inline-start: 1.4rem; }
+.omr-page-note li + li { margin-top: .25rem; }
+.omr-page-note p { margin: .25rem 0 0; }
+.omr-page-note :is(li, p) { white-space: pre-wrap; }
 .omr-pages {
   display: flex; align-items: center; justify-content: space-between; gap: .52rem; background: white;
   border: 1px solid var(--line); border-radius: 10px; margin: .65rem 0 .7rem; padding: .17rem .22rem;

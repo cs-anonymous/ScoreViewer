@@ -73,7 +73,7 @@ function verovioCalls() {
 	// verovioCalls.renderData --
 	//
 
-	this.renderData = function (opts, data, page, force, scoreViewer = false) {
+	this.renderData = function (opts, data, page, force, scoreViewer = false, checkKernRhythm = false) {
 		if ((opts.inputFrom !== "musedata") && (opts.inputFrom !== "esac")) {
 			// do not validate Musedata as Humdrum
 			// (maybe add other input formats here, or
@@ -91,6 +91,7 @@ function verovioCalls() {
 		this.vrvToolkit.resetOptions();
 		const cleanopts = cleanOptions(data, opts);
 		this.vrvToolkit.setOptions(cleanopts);
+		const rhythmIssues = checkKernRhythm ? validateKernRhythm(data) : [];
 		const loaded = this.vrvToolkit.loadData(data);
 		this.pageCount = this.vrvToolkit.getPageCount();
 		if (!loaded || this.pageCount === 0) {
@@ -117,7 +118,7 @@ function verovioCalls() {
 				// not MusicXML data either).
 				this.humdrumOutput = this.vrvToolkit.getHumdrum();
 			}
-			return scoreViewer ? {svg, page: this.page, pages: this.pageCount} : svg;
+			return scoreViewer ? {svg, page: this.page, pages: this.pageCount, rhythmIssues} : svg;
 		};
 	};
 

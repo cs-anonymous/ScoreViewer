@@ -94,7 +94,7 @@ function displayNotation(page, force, restoreid) {
 
 	OPTIONS = validateOptions(options);
 	const renderVersion = scoreViewerEmbedded ? ++scoreViewerRenderVersion : 0;
-	const rendering = vrvWorker.renderData(options, data, page, force, scoreViewerEmbedded)
+	const rendering = vrvWorker.renderData(options, data, page, force, scoreViewerEmbedded, scoreViewerOmr || scoreViewportSourceSync)
 	.then(function(result) {
 		if (scoreViewerEmbedded && renderVersion !== scoreViewerRenderVersion) return false;
 		const svg = scoreViewerEmbedded ? result.svg : result;

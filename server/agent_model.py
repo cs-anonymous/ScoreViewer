@@ -47,6 +47,7 @@ class OpenAIResponsesModel(ResponsesModel):
 TOOL_LABELS = {
     'search_library': 'Search Library metadata',
     'propose_kern': 'Prepare Kern changes',
+    'check_kern_rhythm': 'Check Kern rhythm',
     'save_omr_kern': 'Save Kern changes',
     'locate_in_score': 'Locate passages in the score',
     'propose_annotations': 'Prepare annotation groups',
@@ -104,7 +105,8 @@ def provider_error(error, vision):
 
 
 async def run_agent(instructions, prompt, history=(), *, output_type=str, output_tool=None,
-                    tools=(), vision=False, emit=None, max_tokens=None, retries=2, on_model_start=None):
+                    tools=(), vision=False, emit=None, max_tokens=None, retries=2, on_model_start=None,
+                    output_validator=None):
     if not available():
         raise HTTPException(503, 'MuseAgent has no model configured.')
     messages = [
@@ -130,6 +132,8 @@ async def run_agent(instructions, prompt, history=(), *, output_type=str, output
                           model_settings=settings, capabilities=[
                               CompactionThreshold(tokens=max(1, compaction_threshold(effective_window))), SummarizeContext(),
                           ])
+            if output_validator is not None:
+                agent.output_validator(output_validator)
             result = None
             async with agent.run_stream_events(prompt, message_history=messages,
                                                usage_limits=UsageLimits(request_limit=None)) as events:

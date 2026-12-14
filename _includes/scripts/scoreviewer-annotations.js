@@ -271,25 +271,22 @@ function connectReaderAnnotations() {
     if (ignoreClick) { ignoreClick = false; return; }
     const mark = event.target.closest(".reader-annotations [data-group]");
     const target = event.target.closest(readerAnnotationSelector);
-    let group = mark?.dataset.group;
-    if (!group && target && !event.shiftKey) {
-      const chord = target.closest("g.chord[id]");
-      const measure = target.closest("g.measure[id]");
-      const ids = new Set([target.id, chord?.id]);
-      const direct = readerAnnotationView.groups.find(group => group.items.some(item => ids.has(item.target)));
-      const chordFingering = chord && target.closest(".scoreviewer-page")
-        ?.querySelector(`.reader-annotations [data-chord="${CSS.escape(chord.id)}"]`)?.closest("[data-group]");
-      const address = readerAnnotationView.targets[target.id];
-      const atBeat = measure && address?.beat !== undefined && readerAnnotationView.groups.find(group => group.items.some(item =>
-        item.target === measure.id && item.offset === address.beat && item.staff === address.staff));
-      group = direct?.id ?? chordFingering?.dataset.group ?? atBeat?.id;
+    if (mark) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      emitScoreViewerMessage("annotation-group", { id: mark.dataset.group });
+      return;
     }
-    const element = readerAnnotationView.editing && readerAnnotationView.tool ? hit(event) : null;
-    if (!group && !element) return;
+    if (!target) return;
+    const element = event.shiftKey && readerAnnotationView.editing && readerAnnotationView.tool ? hit(event) : null;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (group) emitScoreViewerMessage("annotation-group", { id: group });
-    else emitScoreViewerMessage("annotation-pick", { ids: [element.id], toggle: true });
+    if (element) {
+      emitScoreViewerMessage("annotation-pick", { ids: [element.id], toggle: true });
+      return;
+    }
+    const line = Number(target.id.match(/-L(\d+)(?:F|$)/)?.[1]);
+    if (line) emitScoreViewerMessage("source-line", { line });
   }, true);
 
   scroller.addEventListener("pointerdown", event => {

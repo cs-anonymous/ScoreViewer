@@ -128,6 +128,7 @@ class OmrJobs:
             ('/{key}/review/retry', self.retry_review, 'POST'),
             ('/{key}/review/discard', self.discard_review, 'POST'),
             ('/{key}/review/apply', self.apply_review, 'POST'),
+            ('/{key}/review/pages/{number}', self.decide_review_page, 'POST'),
             ('/{key}/drafts', self.save_drafts, 'PUT'),
             ('/{key}/history', self.list_history, 'GET'),
             ('/{key}/history/compare', self.compare_history, 'GET'),
@@ -186,9 +187,9 @@ class OmrJobs:
         with self.database() as db:
             self.chat.store.prepare(db)
         with self.database() as db:
-            self.reviews.prepare(db)
-        with self.database() as db:
             history.prepare(db)
+        with self.database() as db:
+            self.reviews.prepare(db)
 
     def start(self):
         self.prepare_database()
@@ -318,8 +319,11 @@ class OmrJobs:
 
     def page(self, key: str, number: int, request: Request):
         with self.database() as db:
-            return {**page_details(self.find_page(db, key, number, self.owner_for(request))),
+            return {**self.page_result(db, self.find_page(db, key, number, self.owner_for(request))),
                     'project_suggestion': self.reviews.suggestion(db, key, number)}
+
+    def page_result(self, db, page):
+        return {**page_details(page), 'review_notes': self.reviews.notes(db, page['job'], page['number'])}
 
     def project_context(self, key: str, request: Request):
         owner = self.owner_for(request)
@@ -366,12 +370,7 @@ class OmrJobs:
             return self.chat.submit(context, conversation.thread, 'transcoda', 'Retry Transcoda recognition',
                                     recognize, require_model=False)
 
-        def write_kern(kern, message):
-            correction = PageCorrection(text=kern, base=context.kern, revision=context.revision,
-                                        action='apply', proofreading_note=message)
-            return self.save(key, number, correction, request)
-
-        return await self.chat.send(context, conversation, write_kern=write_kern)
+        return await self.chat.send(context, conversation)
 
     def chat_state(self, key: str, number: int, request: Request, thread: str | None = None):
         state = self.chat.state(self.chat_context(key, number, request), thread)
@@ -381,6 +380,26 @@ class OmrJobs:
         return state
 
     def chat_decision(self, key: str, number: int, decision: ReviewDecision, request: Request):
+        if decision.accepted and decision.operation == 'edit':
+            owner = self.owner_for(request)
+            with self.database() as db:
+                db.execute('BEGIN IMMEDIATE')
+                page = self.find_page(db, key, number, owner)
+                self.chat.store.thread(db, owner, decision.thread, 'omr', key)
+                row = db.execute("""
+                    SELECT id, json_extract(artifact, '$.edit') AS suggestion FROM agent_runs
+                    WHERE thread=? AND page=? AND json_extract(artifact, '$.edit.id')=?
+                """, (decision.thread, number, decision.id)).fetchone()
+                if row is None:
+                    raise HTTPException(409, 'This Kern suggestion is no longer available.')
+                suggestion = json.loads(row['suggestion'])
+                revision = self.validate_correction(PageCorrection(
+                    text=suggestion['kern'], base=suggestion['base'], revision=suggestion['revision'],
+                    reviewed=True, action='apply', proofreading_note=suggestion['message']))
+                self.save_correction(db, page, *revision)
+                db.execute("UPDATE agent_runs SET artifact=NULLIF(json_remove(artifact, '$.edit'), '{}') WHERE id=?",
+                           (row['id'],))
+                return self.page_result(db, self.find_page(db, key, number, owner))
         self.chat.dismiss(self.chat_context(key, number, request), decision)
         return Response(status_code=204)
 
@@ -407,6 +426,11 @@ class OmrJobs:
     def apply_review(self, key: str, request: Request):
         owner = self.owner_for(request)
         self.reviews.apply(key, owner)
+        return self.job_details(key, owner)
+
+    def decide_review_page(self, key: str, number: int, review: str, accepted: bool, request: Request):
+        owner = self.owner_for(request)
+        self.reviews.decide_page(key, number, owner, review, accepted)
         return self.job_details(key, owner)
 
     def prepare_chat_kern(self, kern):
@@ -463,7 +487,7 @@ class OmrJobs:
             job = self.find_job(db, key, owner)
             review = self.reviews.summary(db, key)
             if job['status'] in ('queued', 'running') or (
-                review and (not review['auto_apply'] or review['status'] in ('queued', 'running'))
+                review and review['blocks_new_review']
             ):
                 raise HTTPException(409, 'Finish recognition and apply or discard the pending review before restoring.')
             if review:
@@ -489,33 +513,41 @@ class OmrJobs:
             self.record_history(db, key, 'restore', restored_from=restore.version)
         return self.job_details(key, owner)
 
-    def save(self, key: str, number: int, correction: PageCorrection, request: Request):
+    def validate_correction(self, correction):
         try:
             text = self.validate_score(correction.text)
             base = self.validate_score(correction.base) if correction.base is not None else None
         except ValidationError as exc:
             raise HTTPException(422, exc.errors()[0]['msg']) from exc
+        return correction, text, base
+
+    def save(self, key: str, number: int, correction: PageCorrection, request: Request):
+        prepared = self.validate_correction(correction)
         owner = self.owner_for(request)
         with self.database() as db:
             db.execute('BEGIN IMMEDIATE')
             page = self.find_page(db, key, number, owner)
-            if page['status'] not in ('ready', 'failed'):
-                raise HTTPException(409, 'Wait until this page finishes conversion.')
-            if correction.revision != page_details(page)['revision']:
-                raise HTTPException(409, 'This page changed after it was opened. Reload before saving.')
-            self.capture_history(db, key)
-            if base is not None:
-                parts = self.history_parts(db, key)
-                parts[number] = {'text': base, 'reviewed': page['reviewed'], 'proofreading_note': page['proofreading_note']}
-                history.append(db, key, 'before', parts, only_if_changed=True)
-            db.execute("""
-                UPDATE pages SET draft=?, reviewed=?, status='ready', error=NULL,
-                    proofreading_note=COALESCE(?, proofreading_note) WHERE job=? AND number=?
-            """, (text, correction.reviewed, correction.proofreading_note, key, number))
-            self.update_job_status(db, key)
-            action = 'apply' if correction.action == 'apply' else 'review' if correction.reviewed else 'save'
-            self.record_history(db, key, action)
-            return page_details(self.find_page(db, key, number, owner))
+            self.save_correction(db, page, *prepared)
+            return self.page_result(db, self.find_page(db, key, number, owner))
+
+    def save_correction(self, db, page, correction, text, base):
+        key, number = page['job'], page['number']
+        if page['status'] not in ('ready', 'failed'):
+            raise HTTPException(409, 'Wait until this page finishes conversion.')
+        if correction.revision != page_details(page)['revision']:
+            raise HTTPException(409, 'This page changed after it was opened. Reload before saving.')
+        self.capture_history(db, key)
+        if base is not None:
+            parts = self.history_parts(db, key)
+            parts[number] = {'text': base, 'reviewed': page['reviewed'], 'proofreading_note': page['proofreading_note']}
+            history.append(db, key, 'before', parts, only_if_changed=True)
+        db.execute("""
+            UPDATE pages SET draft=?, reviewed=?, status='ready', error=NULL,
+                proofreading_note=COALESCE(?, proofreading_note) WHERE job=? AND number=?
+        """, (text, correction.reviewed, correction.proofreading_note, key, number))
+        self.update_job_status(db, key)
+        action = 'apply' if correction.action == 'apply' else 'review' if correction.reviewed else 'save'
+        self.record_history(db, key, action)
 
     def save_drafts(self, key: str, drafts: ProjectDrafts, request: Request):
         owner = self.owner_for(request)
@@ -541,7 +573,8 @@ class OmrJobs:
                 """, (text, draft.reviewed, draft.proofreading_note, key, draft.number))
             self.update_job_status(db, key)
             self.record_history(db, key, 'save_all')
-            return {'pages': {draft.number: page_details(self.find_page(db, key, draft.number, owner)) for draft, _ in prepared}}
+            return {'pages': {draft.number: self.page_result(db, self.find_page(db, key, draft.number, owner))
+                              for draft, _ in prepared}}
 
     def retry(self, key: str, request: Request):
         return self.retry_recognition(key, self.owner_for(request))
@@ -703,7 +736,7 @@ class OmrJobs:
             self.fail(key, str(exc))
         except Exception:
             LOG.exception('OMR task %s failed', key)
-            self.fail(key, 'Conversion failed. See the NotaDance server log.')
+            self.fail(key, 'Conversion failed. See the INSPIRE server log.')
         else:
             with self.database() as db:
                 self.update_job_status(db, key)

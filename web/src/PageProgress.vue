@@ -18,7 +18,7 @@ function pageRanges(numbers) {
 }
 
 const rows = computed(() => [
-  { label: 'Done', states: ['completed', 'changed', 'unchanged'], color: 'done' },
+  { label: 'Done', states: ['completed', 'changed', 'unchanged', 'applied', 'reverted'], color: 'done' },
   { label: props.runningLabel, states: ['running'], color: 'running' },
   { label: 'Queued', states: ['queued'], color: 'queued' },
   { label: 'Failed', states: ['failed'], color: 'failed' },

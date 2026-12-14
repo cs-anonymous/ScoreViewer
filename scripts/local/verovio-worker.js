@@ -25,6 +25,7 @@ self.methods = null;
 {% if site.scoreviewer %}
 	importScripts('/scripts/local/scoreviewer-verovio.js');
 	importScripts('/scripts/local/humdrumValidator.js');
+	importScripts('/scripts/local/kern-rhythm.js');
 	importScripts('/scripts/local/verovio-calls.js');
 {% elsif site.local == "true" %}
 	importScripts('/scripts/local/verovio-toolkit-wasm.js');

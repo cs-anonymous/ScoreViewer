@@ -67,6 +67,54 @@ class ModelConcurrencyTests(IsolatedAsyncioTestCase):
 
 
 class ReviewConcurrencyTests(IsolatedAsyncioTestCase):
+    async def test_completed_review_can_run_again_and_keeps_both_notes(self):
+        with TemporaryDirectory() as root:
+            jobs = OmrJobs(Path(root), str, None, None)
+            key = 'c' * 32
+            attempts = 0
+
+            async def review(image, number, base, request, *, on_model_start, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                on_model_start()
+                kern = base.replace('1c', '1d') if attempts == 1 else base.replace('1d', '1e')
+                return AssistantReply(message=f'Review pass {attempts}', kern=kern)
+
+            with (patch('server.omr_review.available', return_value=True),
+                  patch('server.omr_review.propose_kern', side_effect=review),
+                  patch.object(jobs, 'prepare_chat_kern', side_effect=str),
+                  patch.object(jobs, 'validate_chat_kern')):
+                jobs.start()
+                try:
+                    with jobs.database() as db:
+                        db.execute("INSERT INTO jobs (id,filename,status,created_at,title,owner) VALUES (?,'x.pdf','ready','','x','alice')", (key,))
+                        db.execute("INSERT INTO pages (job,number,status,generated) VALUES (?,1,'ready',?)",
+                                   (key, '**kern\n1c\n*-\n'))
+
+                    async def wait_for_review():
+                        while True:
+                            with jobs.database() as db:
+                                result = jobs.reviews.summary(db, key)
+                            if result['status'] in {'ready', 'failed'}:
+                                return result
+                            await asyncio.sleep(.01)
+
+                    first = jobs.reviews.start(key, 'alice', 'Check the page')
+                    self.assertEqual((await asyncio.wait_for(wait_for_review(), 3))['status'], 'ready')
+                    with jobs.database() as db:
+                        self.assertIsNone(jobs.reviews.score_pages(db, key)[0]['draft'])
+                    jobs.reviews.decide_page(key, 1, 'alice', first['id'], True)
+                    second = jobs.reviews.start(key, 'alice', 'Check the page')
+                    self.assertNotEqual(first['id'], second['id'])
+                    self.assertEqual((await asyncio.wait_for(wait_for_review(), 3))['status'], 'ready')
+                    with jobs.database() as db:
+                        page = jobs.reviews.score_pages(db, key)[0]
+                        self.assertEqual(page['draft'], '**kern\n1d\n*-\n')
+                        self.assertEqual(jobs.reviews.suggestion(db, key, 1)['kern'], '**kern\n1e\n*-\n')
+                        self.assertEqual(jobs.reviews.notes(db, key, 1), ['Review pass 1', 'Review pass 2'])
+                finally:
+                    await jobs.close()
+
     async def test_pages_overlap_and_only_failed_pages_retry(self):
         with TemporaryDirectory() as root:
             jobs = OmrJobs(Path(root), str, None, None)
@@ -107,6 +155,7 @@ class ReviewConcurrencyTests(IsolatedAsyncioTestCase):
                     result = await asyncio.wait_for(finished(), 5)
                     self.assertEqual([p['status'] for p in result['pages']], ['changed', 'failed', 'unchanged'])
                     self.assertEqual(attempts, {1: 1, 2: 4, 3: 4})
+                    jobs.reviews.apply(key, 'alice')
                     with jobs.database() as db:
                         first, failed, third = jobs.reviews.score_pages(db, key)
                         self.assertEqual(first['draft'], '**kern\n4c\n*-\n')
@@ -116,7 +165,7 @@ class ReviewConcurrencyTests(IsolatedAsyncioTestCase):
                 finally:
                     await jobs.close()
 
-    async def test_stop_retains_already_saved_page(self):
+    async def test_stop_retains_pending_page_for_verification(self):
         with TemporaryDirectory() as root:
             jobs = OmrJobs(Path(root), str, None, None)
             key = 'a' * 32
@@ -131,7 +180,7 @@ class ReviewConcurrencyTests(IsolatedAsyncioTestCase):
                 finally:
                     cancelled.set()
 
-            async def wait_until_saved():
+            async def wait_until_proposed():
                 while True:
                     with jobs.database() as db:
                         summary = jobs.reviews.summary(db, key)
@@ -149,13 +198,16 @@ class ReviewConcurrencyTests(IsolatedAsyncioTestCase):
                         db.executemany("INSERT INTO pages (job,number,status,generated) VALUES (?,?,'ready',?)",
                                        [(key, number, '**kern\n4c\n*-\n') for number in (1, 2)])
                     summary = jobs.reviews.start(key, 'alice', 'Review both pages')
-                    await asyncio.wait_for(wait_until_saved(), 3)
+                    await asyncio.wait_for(wait_until_proposed(), 3)
                     jobs.chat.cancel('alice', summary['agent_run'], stop_review=jobs.reviews.stop)
                     await asyncio.wait_for(cancelled.wait(), 3)
                     with jobs.database() as db:
                         result = jobs.reviews.summary(db, key)
                         self.assertEqual(result['status'], 'stopped')
                         self.assertEqual([p['status'] for p in result['pages']], ['changed', 'stopped'])
+                        self.assertIsNone(jobs.reviews.score_pages(db, key)[0]['draft'])
+                    jobs.reviews.decide_page(key, 1, 'alice', result['id'], True)
+                    with jobs.database() as db:
                         first, second = jobs.reviews.score_pages(db, key)
                         self.assertEqual(first['draft'], '**kern\n4d\n*-\n')
                         self.assertEqual(first['proofreading_note'], 'Corrected pitch')

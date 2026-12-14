@@ -107,10 +107,17 @@ function reportScoreViewerRender(result) {
   scoreViewerPage = {page: result.page, pages: result.pages, spread: scoreViewport.spread};
   vrvWorker.page = result.page || 1;
   vrvWorker.pageCount = result.pages;
+  const issues = result.rhythmIssues ?? [];
+  EDITOR.session.setAnnotations(issues.map(issue => ({
+    row: issue.line - 1, column: 0, text: issue.message, type: "error",
+  })));
+  emitScoreViewerMessage("rhythm", {issues});
   emitScoreViewerMessage("rendered", scoreViewerPage);
 }
 
 function clearScoreViewerRender() {
+  EDITOR.session.clearAnnotations();
+  emitScoreViewerMessage("rhythm", {issues: []});
   scoreViewerRenderVersion++;
   scoreViewerRender = Promise.resolve(false);
   setScoreViewportPlaybackFollowing(false);
@@ -157,8 +164,14 @@ function connectScoreViewer() {
   if (scoreViewerEmbedded) {
     document.body.classList.add("scoreviewer-embedded");
     if (scoreViewerOmr) document.body.classList.add("scoreviewer-omr");
-    EDITOR.setOption("fontFamily", "Menlo, 'DejaVu Sans Mono', monospace");
-    EDITOR.setFontSize(parseFloat(getComputedStyle(EDITOR.container).fontSize) - 2);
+    if (scoreViewerOmr || scoreViewportSourceSync) {
+      document.body.classList.add("scoreviewer-kern-editor");
+      EDITOR.container.style.removeProperty("font-size");
+      EDITOR.container.style.removeProperty("font-family");
+    } else {
+      EDITOR.setOption("fontFamily", "Menlo, 'DejaVu Sans Mono', monospace");
+      EDITOR.setFontSize(parseFloat(getComputedStyle(EDITOR.container).fontSize) - 2);
+    }
     EDITOR.session.setUseWorker(false);
     connectScoreViewport();
   }
@@ -177,6 +190,10 @@ function connectScoreViewer() {
     formatSourceForEditor: text => scoreViewerOptions.compactSource ? ScoreViewerTranscoda.compactNotation(text) : text,
     showReview: showScoreReview,
     clearReview: clearScoreReview,
+    goToSourceLine(line) {
+      EDITOR.gotoLine(line, 0, true);
+      EDITOR.focus();
+    },
     async locate(line, field, note) {
       if (!Number.isInteger(line) || line < 1 || line > EDITOR.session.getLength()) return;
       const row = line - 1;
@@ -261,11 +278,6 @@ function connectScoreViewer() {
         document.body.classList.toggle("scoreviewer-source-only", sourceOnly);
       }
       if (scoreViewportSourceSync && Number.isFinite(readerSplit)) {
-        if (!document.body.classList.contains("scoreviewer-managed-reader")) {
-          // Use the Reader stylesheet instead of the embedded editor's initial inline font settings.
-          EDITOR.container.style.removeProperty("font-size");
-          EDITOR.container.style.removeProperty("font-family");
-        }
         document.body.classList.add("scoreviewer-managed-reader");
         document.body.classList.toggle("scoreviewer-reader-stacked", Boolean(readerStacked));
         document.body.style.setProperty("--reader-split-size", readerSplit + "%");

@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
 from .agent_context import context_window
+from .kern_rhythm import InvalidKernRhythm, require_aligned_kern
 from .omr_assistant import AssistantRequest, ChatText, available, propose_kern
 from .omr_chat import ReviewRange
 
@@ -82,6 +83,26 @@ class ProjectReviews:
             db.execute('ALTER TABLE project_reviews ADD COLUMN agent_run TEXT REFERENCES agent_runs(id)')
         if 'auto_apply' not in columns:
             db.execute('ALTER TABLE project_reviews ADD COLUMN auto_apply INTEGER NOT NULL DEFAULT 0')
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='page_review_notes'").fetchone():
+            db.execute("""
+                CREATE TABLE page_review_notes (
+                    job TEXT NOT NULL,
+                    number INTEGER NOT NULL,
+                    review_id TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    PRIMARY KEY (job, number, review_id),
+                    FOREIGN KEY (job, number) REFERENCES pages(job, number) ON DELETE CASCADE
+                )
+            """)
+            db.execute("""
+                INSERT INTO page_review_notes (job, number, review_id, message)
+                SELECT p.job, p.number, 'history:' || h.number,
+                       json_extract(h.snapshot, '$."' || p.number || '".proofreading_note') AS message
+                FROM history_versions h JOIN json_each(h.changed) AS changed
+                JOIN pages p ON p.job=h.scope AND p.number=changed.value
+                WHERE h.action='apply_project' AND message IS NOT NULL
+                ORDER BY h.scope, h.number
+            """)
         self.narrow_existing_reviews(db)
 
     def narrow_existing_reviews(self, db):
@@ -132,12 +153,20 @@ class ProjectReviews:
         pages = db.execute("""
             SELECT number, status, message FROM project_review_pages WHERE job = ? ORDER BY number
         """, (key,))
-        return {**dict(run), 'pages': [dict(page) for page in pages]}
+        pages = [dict(page) for page in pages]
+        needs_decision = not run['auto_apply'] and any(page['status'] == 'changed' for page in pages)
+        return {**dict(run), 'pages': pages, 'blocks_new_review': run['status'] in ACTIVE or needs_decision}
+
+    @staticmethod
+    def notes(db, key, number):
+        return [row['message'] for row in db.execute("""
+            SELECT message FROM page_review_notes WHERE job=? AND number=? ORDER BY rowid
+        """, (key, number))]
 
     @staticmethod
     def suggestion(db, key, number):
         row = db.execute("""
-            SELECT p.revision, p.base, p.kern FROM project_review_pages p
+            SELECT r.id, p.revision, p.base, p.kern, p.message FROM project_review_pages p
             JOIN project_reviews r ON r.job = p.job
             WHERE p.job = ? AND p.number = ? AND p.status = 'changed' AND r.auto_apply=0
         """, (key, number)).fetchone()
@@ -172,7 +201,14 @@ class ProjectReviews:
             start, end = page_bounds(prompt, page_range, len(pages))
             pages = [page for page in pages if start <= page['number'] <= end]
             existing = self.summary(db, key)
-            if existing and existing['auto_apply'] and existing['status'] not in ACTIVE:
+            if existing and not existing['blocks_new_review']:
+                if not existing['auto_apply']:
+                    db.execute("""
+                        INSERT OR IGNORE INTO page_review_notes (job, number, review_id, message)
+                        SELECT job, number, ?, message FROM project_review_pages
+                        WHERE job=? AND status='unchanged' AND message IS NOT NULL
+                        ORDER BY number
+                    """, (existing['id'], key))
                 db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
                 existing = None
             if existing:
@@ -187,7 +223,7 @@ class ProjectReviews:
             thread = thread or store.scoped_thread(db, owner, 'omr', key, 'OMR conversation')['id']
             run_id = uuid4().hex
             store.begin_run(db, run_id, thread, 'review', 0, prompt)
-            db.execute("INSERT INTO project_reviews (job,id,prompt,status,thread,agent_run,auto_apply) VALUES (?,?,?,'queued',?,?,1)",
+            db.execute("INSERT INTO project_reviews (job,id,prompt,status,thread,agent_run,auto_apply) VALUES (?,?,?,'queued',?,?,0)",
                        (key, uuid4().hex, prompt, thread, run_id))
             db.executemany('INSERT INTO project_review_pages (job,number,revision) VALUES (?,?,?)', (
                 (key, page['number'], self.page_details(page)['revision']) for page in pages
@@ -265,18 +301,41 @@ class ProjectReviews:
                 page = by_number[result['number']]
                 if page['status'] != 'ready' or self.page_details(page)['revision'] != result['revision']:
                     raise HTTPException(409, f"Page {result['number']} changed after review began. Restart the project review to include the latest draft.")
-                if result['kern'] is not None:
-                    db.execute('UPDATE pages SET draft=?, reviewed=0 WHERE job=? AND number=?',
-                               (result['kern'], key, result['number']))
-                    changed += 1
-                db.execute('UPDATE pages SET proofreading_note=? WHERE job=? AND number=?',
-                           (result['message'], key, result['number']))
+                self.apply_page(db, key, run['id'], result)
+                changed += result['kern'] is not None
             self.jobs.record_history(db, key, 'apply_project')
             outcome = f'已应用 {changed} 页的改动，保存了 {len(results)} 页的校订说明。'
             if run['status'] in ('failed', 'stopped'):
                 outcome += '本轮校订已结束。'
             self.record_activity(db, key, owner, outcome)
             db.execute('DELETE FROM project_reviews WHERE job=?', (key,))
+
+    @staticmethod
+    def apply_page(db, key, review, result):
+        db.execute("""
+            UPDATE pages SET draft=COALESCE(?,draft), reviewed=1, proofreading_note=?
+            WHERE job=? AND number=?
+        """, (result['kern'], result['message'], key, result['number']))
+        if result['message'] is not None:
+            db.execute('INSERT OR IGNORE INTO page_review_notes VALUES (?,?,?,?)',
+                       (key, result['number'], review, result['message']))
+
+    def decide_page(self, key, number, owner, review, accepted):
+        with self.jobs.database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            page = self.jobs.find_page(db, key, number, owner)
+            result = self.suggestion(db, key, number)
+            if result is None or result['id'] != review:
+                raise HTTPException(409, 'This page suggestion is no longer available.')
+            if accepted:
+                if page['status'] != 'ready' or self.page_details(page)['revision'] != result['revision']:
+                    raise HTTPException(409, 'The saved Kern changed. Revert this suggestion and review the latest version.')
+                self.jobs.capture_history(db, key)
+                self.apply_page(db, key, review, {**result, 'number': number})
+                self.jobs.record_history(db, key, 'apply_project')
+            db.execute('UPDATE project_review_pages SET status=?, base=NULL, kern=NULL WHERE job=? AND number=?',
+                       ('applied' if accepted else 'reverted', key, number))
+            self.record_activity(db, key, owner, '已应用修改。' if accepted else '已撤回修改。', number)
 
     def recover_pages(self):
         with self.jobs.database() as db:
@@ -288,7 +347,7 @@ class ProjectReviews:
     def pending_pages(self):
         with self.jobs.database() as db:
             return db.execute("""
-                SELECT p.job, p.number, p.revision, r.prompt, r.thread, r.agent_run, r.auto_apply, j.owner
+                SELECT p.job, p.number, p.revision, r.prompt, r.thread, r.agent_run, r.auto_apply, r.id AS review_id, j.owner
                 FROM project_review_pages p JOIN project_reviews r ON r.job=p.job
                 JOIN jobs j ON j.id=p.job
                 WHERE r.status IN ('queued','running') AND p.status IN ('queued','running')
@@ -309,8 +368,9 @@ class ProjectReviews:
         try:
             if entry['revision'] != details['revision']:
                 raise HTTPException(409, 'This page changed after review began. Restart the project review to use the latest draft.')
-            base = await asyncio.to_thread(self.jobs.prepare_chat_kern, details['text'])
-            message, kern = await self.review_page(entry, base)
+            base = details['text']
+            source = await asyncio.to_thread(self.jobs.prepare_chat_kern, base)
+            message, kern = await self.review_page(entry, source)
             if kern is not None:
                 status = 'changed'
         except HTTPException as exc:
@@ -322,7 +382,7 @@ class ProjectReviews:
             message, status = 'Could not review this page.', 'failed'
         with self.jobs.database() as db:
             db.execute('BEGIN IMMEDIATE')
-            if entry['auto_apply'] and status != 'failed':
+            if status != 'failed':
                 current = db.execute('SELECT * FROM pages WHERE job=? AND number=?',
                                      (entry['job'], entry['number'])).fetchone()
                 if self.page_details(current)['revision'] != entry['revision']:
@@ -334,6 +394,9 @@ class ProjectReviews:
                 AND EXISTS (SELECT 1 FROM project_reviews WHERE job=? AND agent_run=?)
             """, (status, base, kern, message, entry['job'], entry['number'], entry['job'], entry['agent_run']))
             if result.rowcount:
+                if status != 'failed':
+                    db.execute('INSERT OR IGNORE INTO page_review_notes VALUES (?,?,?,?)',
+                               (entry['job'], entry['number'], entry['review_id'], message))
                 if entry['auto_apply'] and status != 'failed':
                     self.jobs.capture_history(db, entry['job'])
                     db.execute("""
@@ -341,7 +404,7 @@ class ProjectReviews:
                         WHERE job=? AND number=?
                     """, (kern, message, entry['job'], entry['number']))
                     self.jobs.record_history(db, entry['job'], 'apply_project', only_if_changed=True)
-                label = {'changed': '已保存修改' if entry['auto_apply'] else '已生成修改',
+                label = {'changed': '待人工核验' if not entry['auto_apply'] else '已保存修改',
                          'unchanged': '校订完成，无改动', 'failed': '校订失败'}[status]
                 self.record_activity(db, entry['job'], entry['owner'], f'{label} · {message}', entry['number'])
                 statuses = [row['status'] for row in db.execute(
@@ -350,14 +413,14 @@ class ProjectReviews:
                 if not ACTIVE.intersection(statuses):
                     final = 'failed' if 'failed' in statuses else 'ready'
                     db.execute('UPDATE project_reviews SET status=? WHERE job=?', (final, entry['job']))
-                    done = statuses.count('changed') + statuses.count('unchanged')
+                    done = sum(status in ('changed', 'unchanged', 'applied', 'reverted') for status in statuses)
                     progress = f'已校订 {done}/{len(statuses)} 页'
                     if entry['auto_apply']:
                         outcome = f'{progress}，已保存 {statuses.count("changed")} 页的改动。'
                     elif final == 'failed':
                         outcome = f'{progress}。可重新校订失败页面，或应用已完成的页面。'
                     else:
-                        outcome = f'{progress}。{statuses.count("changed")} 页有改动，可应用到整个项目。'
+                        outcome = f'{progress}。{statuses.count("changed")} 页待人工核验。'
                     self.record_activity(db, entry['job'], entry['owner'], outcome)
                     failure = db.execute("""
                         SELECT number,message FROM project_review_pages WHERE job=? AND status='failed' ORDER BY number
@@ -381,14 +444,24 @@ class ProjectReviews:
                            (entry['job'], entry['number']))
 
         window = context_window.set(self.jobs.context_window_for(entry['owner']))
+        feedback = None
+        rhythm_error = None
         try:
             for attempt in range(REVIEW_RETRIES + 1):
                 try:
                     reply = await propose_kern(image, entry['number'], base, request, project_pages=True,
-                                               on_model_start=mark_running)
+                                               on_model_start=mark_running, revision_feedback=feedback)
                     if reply.kern and reply.kern.rstrip('\n') != base.rstrip('\n'):
+                        try:
+                            await require_aligned_kern(reply.kern)
+                        except InvalidKernRhythm as exc:
+                            feedback = reply.kern, exc.detail
+                            rhythm_error = exc
+                            raise
                         await asyncio.to_thread(self.jobs.validate_chat_kern, reply.kern)
                         return reply.message, reply.kern
+                    if rhythm_error:
+                        raise rhythm_error
                     return reply.message, None
                 except Exception:
                     if attempt == REVIEW_RETRIES:
